@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeQuery, q } from "./client.ts";
 import type {
+  NetworkEnsureOptions,
   SecretDeclarationEntry,
   ServiceConfig,
   ServiceState,
   ServiceVersion,
 } from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { ImageManager } from "../docker/images.ts";
+import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
@@ -54,6 +57,25 @@ class FakeServices implements ServiceManager {
   }
 }
 
+class FakeNetworks implements NetworkManager {
+  readonly calls: { name: string; options: NetworkEnsureOptions | undefined }[] = [];
+  created = true;
+
+  async ensure(name: string, options?: NetworkEnsureOptions): Promise<boolean> {
+    this.calls.push({ name, options });
+    return this.created;
+  }
+}
+
+class FakeImages implements ImageManager {
+  readonly refs: string[] = [];
+
+  async resolve(ref: string): Promise<string> {
+    this.refs.push(ref);
+    return "nginx@sha256:abc";
+  }
+}
+
 const hello: ServiceConfig = {
   image: "traefik/whoami:v1.10",
   replicas: 1,
@@ -69,6 +91,8 @@ describe("internal socket", () => {
   let services: FakeServices;
   let secrets: SecretsStore;
   let obsolete: ObsoleteStore;
+  let networks: FakeNetworks;
+  let images: FakeImages;
   let token: string;
   let options: { socket: string; token: string };
 
@@ -79,11 +103,13 @@ describe("internal socket", () => {
     services = new FakeServices();
     secrets = new SecretsStore(join(directory, "secrets"));
     obsolete = new ObsoleteStore(directory);
+    networks = new FakeNetworks();
+    images = new FakeImages();
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
     options = { socket: socketPath, token };
 
-    const { engine } = createDeployerEngine(services, secrets, obsolete);
+    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
     server = await createInternalServer({ socketPath, tokens, engine });
   });
 
@@ -145,13 +171,20 @@ describe("internal socket", () => {
     expect(obsolete.pending("run-1")).toBeUndefined();
   });
 
-  it("exposes clear placeholders for the later controller slices", async () => {
-    await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).rejects.toThrow(
-      "network.ensure is not implemented yet",
+  it("ensures networks and resolves images through the graph", async () => {
+    await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).resolves.toBe(true);
+    await expect(
+      executeQuery(q.Graph.network.ensure("otel", { attachable: true }), options),
+    ).resolves.toBe(true);
+    expect(networks.calls).toEqual([
+      { name: "apps", options: {} },
+      { name: "otel", options: { attachable: true } },
+    ]);
+
+    await expect(executeQuery(q.Graph.image.resolve("nginx:latest"), options)).resolves.toBe(
+      "nginx@sha256:abc",
     );
-    await expect(executeQuery(q.Graph.image.resolve("nginx:latest"), options)).rejects.toThrow(
-      "image.resolve is not implemented yet",
-    );
+    expect(images.refs).toEqual(["nginx:latest"]);
   });
 
   it("round-trips secrets declarations and snapshot through the graph", async () => {
@@ -247,7 +280,7 @@ describe("internal socket", () => {
   });
 
   it("refuses to bind a socket another controller is serving", async () => {
-    const { engine } = createDeployerEngine(services, secrets, obsolete);
+    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(
       /already listening/,

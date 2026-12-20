@@ -2,6 +2,8 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { createDockerClient } from "./docker/client.ts";
+import { createImageManager } from "./docker/images.ts";
+import { createNetworkManager } from "./docker/networks.ts";
 import { createServiceManager } from "./docker/services.ts";
 import { createDeployerEngine } from "./internal/engine.ts";
 import { createInternalServer } from "./internal/server.ts";
@@ -17,9 +19,11 @@ const config = loadConfig();
 
 const docker = createDockerClient(config.dockerSocket);
 const services = createServiceManager(docker, config.rootDir);
+const networks = createNetworkManager(docker);
+const images = createImageManager(docker);
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
-const { engine } = createDeployerEngine(services, secrets, obsolete);
+const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const apply = createApplyService({

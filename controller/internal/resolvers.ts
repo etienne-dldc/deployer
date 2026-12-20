@@ -1,6 +1,8 @@
 import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
 import type { Graph } from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { ImageManager } from "../docker/images.ts";
+import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
@@ -19,6 +21,8 @@ export function createResolvers(
   services: ServiceManager,
   secrets: SecretsStore,
   obsolete: ObsoleteStore,
+  networks: NetworkManager,
+  images: ImageManager,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -56,17 +60,13 @@ export function createResolvers(
       services.serviceConverged(name, options.timeoutMs),
     ),
 
-    fn(graph.Graph.network.ensure, () => {
-      throw new Error("network.ensure is not implemented yet");
-    }),
+    fn(graph.Graph.network.ensure, (_context, [name, options]) => networks.ensure(name, options)),
 
     fn(graph.Graph.secrets.ensure, async (_context, [entries]) => {
       const snapshot = await secrets.ensure(declarationsFromWire(entries));
       return snapshotToWire(snapshot);
     }),
 
-    fn(graph.Graph.image.resolve, () => {
-      throw new Error("image.resolve is not implemented yet");
-    }),
+    fn(graph.Graph.image.resolve, (_context, [ref]) => images.resolve(ref)),
   ];
 }

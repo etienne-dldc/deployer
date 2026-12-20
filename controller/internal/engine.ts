@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { createEngine, parse, type TEngine } from "@dldc/ts-api/server";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../../sdk/graph.ts";
+import type { ImageManager } from "../docker/images.ts";
+import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
@@ -31,12 +33,14 @@ export function createDeployerEngine(
   services: ServiceManager,
   secrets: SecretsStore,
   obsolete: ObsoleteStore,
+  networks: NetworkManager,
+  images: ImageManager,
 ): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
     graph,
     entries: ["Graph"],
-    resolvers: createResolvers(graph, services, secrets, obsolete),
+    resolvers: createResolvers(graph, services, secrets, obsolete, networks, images),
   });
 
   return { graph, engine };

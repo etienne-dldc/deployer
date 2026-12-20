@@ -8,6 +8,8 @@ import { equal } from "./equal.ts";
 import type { ServiceConfig } from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { createDockerClient } from "../docker/client.ts";
+import { createImageManager } from "../docker/images.ts";
+import { createNetworkManager } from "../docker/networks.ts";
 import { createServiceManager, type ServiceManager } from "../docker/services.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
@@ -59,7 +61,9 @@ describe.skipIf(!enabled)("docker integration", () => {
 
     const secrets = new SecretsStore(secretsDir);
     const obsolete = new ObsoleteStore(dataDir);
-    const { engine } = createDeployerEngine(services, secrets, obsolete);
+    const networks = createNetworkManager(docker);
+    const images = createImageManager(docker);
+    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
     server = await createInternalServer({ socketPath, tokens, engine });
   }, 30_000);
 

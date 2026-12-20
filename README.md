@@ -187,6 +187,22 @@ All services endpoints require `authorization: Bearer $DEPLOYER_TOKEN`
 A package mistake can mark a service for deletion, but only the explicit
 `DELETE` removes it.
 
+### Networks and images
+
+`ctx.network.ensure(name, options)` checks for an exact network name (Docker's
+name filter is a substring match) and creates an `overlay` network when missing,
+with `Attachable: true` only when requested. It returns `true` when this call
+created the network and `false` when it already existed or another caller won a
+create race. Network names are validated as Docker-safe names, and services
+never create networks implicitly.
+
+`ctx.image.resolve(ref)` pulls the reference in the controller (runs have no
+network) and returns its immutable `repo@sha256:…` form. Digest references are
+normalized after pulling; tag and untagged references use the pulled image's
+matching `RepoDigests` entry (including Docker Hub short-name normalization),
+and fail with a clear error if Docker reports no repository digest for that
+image.
+
 ## Secrets
 
 Deploy packages declare the secrets they need; the controller stores values on
