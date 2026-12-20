@@ -42,4 +42,4 @@ export type {
   ServiceVersion,
   UpdateConfig,
   WaitServiceOptions,
-} from "./graph.ts";
+} from "@dldc/deployer-api";

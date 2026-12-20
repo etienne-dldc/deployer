@@ -1,0 +1,32 @@
+{
+  "name": "@dldc/deployer-web",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Static management web app for @dldc/deployer",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@astryxdesign/core": "^0.7.31",
+    "@astryxdesign/theme-neutral": "^0.7.31",
+    "@dldc/deployer-api": "workspace:*",
+    "@dldc/ts-api": "^5.0.0",
+    "@stylexjs/stylex": "^0.19.2",
+    "@tanstack/react-query": "^5.108.9",
+    "@tanstack/react-router": "^1.171.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@stylexjs/unplugin": "^0.19.2",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "unplugin": "^2.3.11",
+    "vite": "^8.4.4"
+  }
+}

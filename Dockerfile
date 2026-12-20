@@ -10,13 +10,16 @@ RUN npm install -g pnpm@12.14.0
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/api/package.json ./packages/api/package.json
 COPY packages/artifact/package.json ./packages/artifact/package.json
 COPY packages/sdk/package.json ./packages/sdk/package.json
 COPY packages/controller/package.json ./packages/controller/package.json
 COPY packages/cli/package.json ./packages/cli/package.json
+COPY packages/web/package.json ./packages/web/package.json
 RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json vite.config.ts ./
+COPY packages/api ./packages/api
 COPY packages/artifact ./packages/artifact
 COPY packages/sdk ./packages/sdk
 COPY packages/controller ./packages/controller

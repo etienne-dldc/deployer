@@ -24,6 +24,13 @@ jobs:
 
       - run: pnpm build
 
+      - name: Check web build output
+        run: |
+          test -f packages/web/dist/index.html
+          test -n "$(find packages/web/dist/assets -maxdepth 1 -type f -name '*.js' -print -quit)"
+          test -n "$(find packages/web/dist/assets -maxdepth 1 -type f -name '*.css' -print -quit)"
+          ! grep -R "Unexpected stylex.create call" packages/web/dist
+
       # The published packages must stay self-contained and match their manifests.
       - name: Check SDK tarball
         run: npm pack --dry-run

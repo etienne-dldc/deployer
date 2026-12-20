@@ -14,6 +14,7 @@ import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
+import { createPublicGraphEngine } from "./public-graph.ts";
 import { createServer } from "./server.ts";
 
 const config = loadConfig();
@@ -29,6 +30,7 @@ const images = createImageManager(docker, { dockerAuth });
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
 const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
+const { engine: publicGraphEngine } = createPublicGraphEngine(services, secrets, obsolete);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const apply = createApplyService({
@@ -60,6 +62,7 @@ const server = createServer(
   services,
   obsolete,
   (request) => apply.redeploy(request),
+  publicGraphEngine,
 );
 
 server.listen(config.port, config.host, () => {

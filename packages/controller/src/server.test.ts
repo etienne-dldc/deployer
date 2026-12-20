@@ -248,9 +248,12 @@ describe("controller server", () => {
 
   it("returns 404 for every other route", async () => {
     const baseUrl = await startServer();
-    const response = await fetch(`${baseUrl}/api/graph`, { method: "POST" });
+    const response = await fetch(`${baseUrl}/api/unknown`, { method: "POST" });
 
     expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: "not found" });
+    const graph = await fetch(`${baseUrl}/api/graph`, { method: "GET" });
+    expect(graph.status).toBe(404);
     const root = await fetch(`${baseUrl}/`);
     expect(root.status).toBe(404);
     await expect(root.json()).resolves.toEqual({ error: "not found" });
@@ -334,7 +337,7 @@ describe("controller server", () => {
       { path: "/api/services", method: "GET" },
       { path: "/api/services/web", method: "DELETE" },
     ];
-    const headers = [{}, { authorization: "Bearer wrong-token" }];
+    const headers: Record<string, string>[] = [{}, { authorization: "Bearer wrong-token" }];
 
     for (const request of requests) {
       for (const header of headers) {

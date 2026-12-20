@@ -3,7 +3,12 @@ packages:
 
 # pnpm build approvals.
 allowBuilds:
+  "@astryxdesign/core": false
   cpu-features: false
   esbuild: true
   protobufjs: false
   ssh2: false
+
+minimumReleaseAgeExclude:
+  - "@astryxdesign/core@0.7.31"
+  - "@astryxdesign/theme-neutral@0.7.31"

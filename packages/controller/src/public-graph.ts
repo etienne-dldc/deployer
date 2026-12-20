@@ -1,0 +1,163 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import type {
+  PublicGraph,
+  PublicSecretValueInput,
+  PublicServiceRemoveResult,
+  PublicServiceSummary,
+} from "@dldc/deployer-api";
+import {
+  createEngine,
+  fn,
+  parse,
+  type TEngine,
+  type TGraphOf,
+  type TResolver,
+} from "@dldc/ts-api/server";
+import { SecretValidationError } from "./secrets/errors.ts";
+import type { SecretsStore } from "./secrets/store.ts";
+import { compareText } from "./secrets/view.ts";
+import type { ObsoleteStore } from "./service/obsolete.ts";
+
+/** The subset of ServiceManager the public services API needs. */
+export interface ServicesApi {
+  list(): Promise<Array<{ name: string; config: { image: string; replicas: number } }>>;
+  inspect(name: string): Promise<unknown>;
+  remove(name: string): Promise<null>;
+}
+
+/** Raised when a public API operation targets a service Docker does not know. */
+export class ServiceNotFoundError extends Error {
+  constructor(name: string) {
+    super(`service "${name}" not found`);
+    this.name = "ServiceNotFoundError";
+  }
+}
+
+export type PublicDeployerGraph = TGraphOf<{ PublicGraph: PublicGraph }>;
+
+export interface PublicGraphEngine {
+  graph: PublicDeployerGraph;
+  engine: TEngine;
+}
+
+/**
+ * Where the public schema lives. ts-api parses the TypeScript source, so the
+ * file itself must be available at runtime.
+ *
+ * - bundled controller: `dist/public.ts` (copied by the build)
+ * - tests and `pnpm dev`: `packages/api/src/public.ts` in the workspace
+ */
+const PUBLIC_SCHEMA_CANDIDATES = ["./public.ts", "../../api/src/public.ts"];
+
+/**
+ * Build the public management engine used by `POST /api/graph`.
+ *
+ * The REST endpoints and this engine share the same helpers below so both
+ * surfaces keep identical sorting, validation, not-found and obsolete-mark
+ * behavior.
+ */
+export function createPublicGraphEngine(
+  services: ServicesApi,
+  secrets: SecretsStore,
+  obsolete: ObsoleteStore,
+): PublicGraphEngine {
+  const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource());
+  const resolvers: TResolver[] = [
+    fn(graph.PublicGraph.services.list, () => listServiceSummaries(services, obsolete)),
+    fn(graph.PublicGraph.services.remove, (_context, [name]) =>
+      removeService(services, obsolete, name),
+    ),
+    fn(graph.PublicGraph.secrets.view, () => secrets.view()),
+    fn(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>
+      secrets.setValue(group, name, value),
+    ),
+    fn(graph.PublicGraph.secrets.deleteValue, (_context, [group, name]) =>
+      secrets.deleteValue(group, name),
+    ),
+    fn(graph.PublicGraph.secrets.generateValue, (_context, [group, name]) =>
+      secrets.generateValue(group, name),
+    ),
+    fn(graph.PublicGraph.secrets.setGroup, (_context, [group, values]) =>
+      secrets.setGroup(group, valuesToRecord(values)),
+    ),
+    fn(graph.PublicGraph.secrets.backup, async () => {
+      const backup = await secrets.backup();
+      return `${JSON.stringify(backup, null, 2)}\n`;
+    }),
+    fn(graph.PublicGraph.secrets.restore, (_context, [jsonText]) =>
+      secrets.restore(parseBackupText(jsonText)),
+    ),
+  ];
+  const engine = createEngine({
+    graph,
+    entries: ["PublicGraph"],
+    resolvers,
+  });
+
+  return { graph, engine };
+}
+
+/** Summaries shared by `GET /api/services` and `services.list`. */
+export async function listServiceSummaries(
+  services: ServicesApi,
+  obsolete: ObsoleteStore,
+): Promise<PublicServiceSummary[]> {
+  const live = await services.list();
+  const obsoleteNames = new Set(await obsolete.read());
+  return live
+    .map((state) => ({
+      name: state.name,
+      image: state.config.image,
+      replicas: state.config.replicas,
+      toDelete: obsoleteNames.has(state.name),
+    }))
+    .sort((a, b) => compareText(a.name, b.name));
+}
+
+/** Removal shared by `DELETE /api/services/:name` and `services.remove`. */
+export async function removeService(
+  services: ServicesApi,
+  obsolete: ObsoleteStore,
+  name: string,
+): Promise<PublicServiceRemoveResult> {
+  const live = await services.inspect(name);
+  if (live === null) {
+    throw new ServiceNotFoundError(name);
+  }
+
+  await services.remove(name);
+  await obsolete.remove(name);
+  return { name, deleted: true };
+}
+
+function valuesToRecord(values: PublicSecretValueInput[]): Record<string, string> {
+  const record: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const entry of values) {
+    record[entry.name] = entry.value;
+  }
+  return record;
+}
+
+function parseBackupText(jsonText: string): unknown {
+  try {
+    return JSON.parse(jsonText) as unknown;
+  } catch {
+    throw new SecretValidationError("secrets backup is not valid JSON");
+  }
+}
+
+function readPublicSchemaSource(): string {
+  const failures: string[] = [];
+
+  for (const candidate of PUBLIC_SCHEMA_CANDIDATES) {
+    const path = fileURLToPath(new URL(candidate, import.meta.url));
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      failures.push(path);
+    }
+  }
+
+  throw new Error(`cannot find the PublicGraph schema; looked in:\n${failures.join("\n")}`);
+}

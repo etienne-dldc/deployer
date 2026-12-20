@@ -6,7 +6,7 @@ import type {
   ServiceState,
   ServiceVersion,
   WaitServiceOptions,
-} from "./graph.ts";
+} from "@dldc/deployer-api";
 
 export type { SecretDeclaration, SecretType };
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createEngine, parse, type TEngine } from "@dldc/ts-api/server";
 import { fileURLToPath } from "node:url";
-import type { Graph } from "@dldc/deployer-sdk";
+import type { Graph } from "@dldc/deployer-api";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
@@ -14,9 +14,9 @@ import { createResolvers, type DeployerGraph } from "./resolvers.ts";
  * file itself must be available at runtime.
  *
  * - bundled controller: `dist/graph.ts` (copied by the build)
- * - tests and `pnpm dev`: `packages/sdk/src/graph.ts` next to the workspace
+ * - tests and `pnpm dev`: `packages/api/src/graph.ts` in the workspace
  */
-const SCHEMA_CANDIDATES = ["./graph.ts", "../../../sdk/src/graph.ts"];
+const SCHEMA_CANDIDATES = ["./graph.ts", "../../../api/src/graph.ts"];
 
 export interface DeployerEngine {
   graph: DeployerGraph;

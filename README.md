@@ -13,8 +13,10 @@ This repository is a pnpm workspace monorepo:
 | --- | --- |
 | `packages/controller` | Private `@dldc/deployer-controller`: Hono controller (HTTP apply endpoint, deploy history, Docker/Swarm side) plus the harness entry that runs deploy packages. Bundles to self-contained outputs. |
 | `packages/artifact` | Private `@dldc/deployer-artifact`: package format — gzip/tar parsing, contract validation, extraction. Shared by the controller and the CLI and bundled into both. |
-| `packages/sdk` | `@dldc/deployer-sdk`: **types only.** `DeployContext`, `ServiceConfig` and friends. |
+| `packages/api` | Private `@dldc/deployer-api`: shared TypeScript types and the two ts-api schema sources — `graph.ts` for internal runs and `public.ts` for the management API. |
+| `packages/sdk` | `@dldc/deployer-sdk`: **types only.** `DeployContext`, `ServiceConfig` and friends, re-exported from `@dldc/deployer-api`. |
 | `packages/cli` | `@dldc/deployer-cli`: validates a `.tgz` and streams it over SSH. |
+| `packages/web` | Private `@dldc/deployer-web`: static React management SPA (Vite + TanStack Router/Query + Astryx + StyleX) that calls `POST /api/graph`. |
 | `examples/hello` | A working deploy package: reconciles one whoami service on `:8081`. |
 | `docker/runner-base` | The image that runs deploy packages (Node + harness only). |
 | `plans/` | Architecture and design notes. |
@@ -76,13 +78,14 @@ Rules enforced by both the CLI and the controller:
 pnpm install
 pnpm check        # format, lint, type-check
 pnpm test
-pnpm build        # sdk + controller + harness + cli into packages/*/dist
+pnpm build        # sdk + controller + harness + cli + web into packages/*/dist
 ```
 
-`pnpm build:sdk`, `build:controller`, `build:harness` and `build:cli` build
-individual targets. The controller build copies the SDK schema source to
-`packages/controller/dist/graph.ts`; the harness builds to
-`packages/controller/dist/harness/`.
+`pnpm build:sdk`, `build:controller`, `build:harness`, `build:cli` and
+`build:web` build individual targets. The controller build copies both shared
+schemas from `packages/api/src` to `packages/controller/dist/graph.ts` and
+`packages/controller/dist/public.ts`; the web build writes the static site to
+`packages/web/dist`; the harness builds to `packages/controller/dist/harness/`.
 
 Run the controller locally:
 
@@ -92,7 +95,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints (`POST /api/graph` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
@@ -105,6 +108,102 @@ DEPLOYER_TOKEN=dev pnpm dev
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
 controller and in run containers: the controller hands Swarm bind mounts of
 those paths, and the daemon resolves them on the host.
+
+## Management web app
+
+`packages/web` (`@dldc/deployer-web`, private) is a static React SPA (Vite,
+React 19, TanStack Router, TanStack Query, Astryx and StyleX). It talks to the
+controller through the typed ts-api public schema in
+`packages/api/src/public.ts` (`PublicGraph`), using `@dldc/ts-api/client`'s
+`query`/`queryToObject` against same-origin `POST /api/graph` by default. The
+browser client carries no bearer token and does not store secrets or tokens in
+local storage or cookies.
+
+```sh
+# terminal 1: controller on http://127.0.0.1:8787
+DEPLOYER_TOKEN=dev pnpm dev
+# terminal 2: Vite dev server; proxies /api to http://127.0.0.1:8787
+pnpm dev:web
+```
+
+Build and optionally preview the static site:
+
+```sh
+pnpm build:web                            # writes packages/web/dist
+pnpm --filter @dldc/deployer-web preview  # local preview, proxies /api
+```
+
+The controller image does not serve the SPA. Deploy `packages/web/dist` behind
+the same reverse proxy that authenticates the UI and forwards `POST /api/graph`
+to the controller (default `http://127.0.0.1:8787`). The app uses root-relative
+URLs and a client-side router, so serve `index.html` as the fallback for
+unknown paths. Example nginx site:
+
+```nginx
+server {
+  listen 80;
+  server_name deployer.example.com;
+  root /srv/deployer-web;
+  index index.html;
+
+  # Terminate TLS and add your authenticating proxy / forward-auth here.
+  # This route can remove services and read or change secrets, including
+  # plaintext backups.
+  location = /api/graph {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_set_header Host $host;
+  }
+
+  location / {
+    try_files $uri /index.html;
+  }
+}
+```
+
+### `POST /api/graph`
+
+The internal deploy-run ts-api schema `Graph` lives in
+`packages/api/src/graph.ts`; the public management schema `PublicGraph` lives
+in `packages/api/src/public.ts` and is exported with the internal types from
+the private `@dldc/deployer-api` package. The controller build copies them to
+`packages/controller/dist/graph.ts` and
+`packages/controller/dist/public.ts`.
+
+The request body is the ts-api HTTP envelope `{ "path": [...], "args": [...] }`
+with the `PublicGraph` entry root, for example:
+
+```sh
+curl -fsS -X POST http://127.0.0.1:8787/api/graph \
+  -H 'content-type: application/json' \
+  --data '{"path":["PublicGraph","services","list"],"args":[]}'
+```
+
+The response is the raw JSON result (`secrets.backup` returns the canonical
+pretty-printed backup text as a JSON string). Validation/client errors are
+`400 {"error":"…"}`, unknown services/secrets are `404 {"error":"…"}`, and
+unexpected failures are `500 {"error":"internal server error"}`. Responses keep
+`cache-control: no-store`.
+
+| Path | Behavior |
+| --- | --- |
+| `services.list` | Sorted `{ name, image, replicas, toDelete }[]`, same as `GET /api/services`. |
+| `services.remove(name)` | Explicit removal and obsolete-mark cleanup, same as `DELETE /api/services/:name`. |
+| `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
+| `secrets.setValue(group, name, value)` / `deleteValue` / `generateValue` | Same behavior as the matching REST secret routes. |
+| `secrets.setGroup(group, [{ name, value }])` | Atomic multi-value write (an array because ts-api has no index-signature mapping). |
+| `secrets.backup` | Canonical pretty-printed plaintext JSON backup text. |
+| `secrets.restore(jsonText)` | Validate and merge backup text; returns `{ restored, view }`. |
+
+**Security warning:** `/api/graph` is deliberately **unauthenticated** in the
+controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
+`/api/secrets`, it does not check the bearer token because it is meant to run
+behind an authenticating reverse proxy. Do not expose it directly to the
+internet: it can delete services and view/change secrets, and `secrets.backup`
+returns plaintext secret values. The existing REST endpoints keep requiring
+`Authorization: Bearer $DEPLOYER_TOKEN` and are unchanged. Keep the controller
+on loopback/host-only access and let the proxy enforce authentication for both
+the static app and `/api/graph`; continue to restrict the other `/api/*` routes
+to trusted callers.
 
 ## Deploying
 
@@ -585,10 +684,14 @@ too and produces a smaller artifact.
 pnpm add -D @dldc/deployer-sdk
 ```
 
-The wire contract is still the ts-api `Graph` in `packages/sdk/src/graph.ts`;
-the harness implements `DeployContext` on top of it inside the run container,
-and the controller uses the same file as its resolver schema. The build copies
-it to `packages/controller/dist/graph.ts` for the deployed image.
+The wire contract is the ts-api `Graph` in `packages/api/src/graph.ts`,
+exported by the private `@dldc/deployer-api` package and re-exported by the
+SDK. The published `packages/sdk/dist/index.d.mts` stays self-contained (the
+schema declarations are bundled into it, with no private workspace import).
+The public management schema `PublicGraph` lives beside it in
+`packages/api/src/public.ts`. The build copies both schema sources to
+`packages/controller/dist/graph.ts` and
+`packages/controller/dist/public.ts` for the deployed image.
 
 ## Publishing
 

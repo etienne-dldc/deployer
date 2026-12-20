@@ -1,0 +1,149 @@
+import type {
+  PublicSecretGroup,
+  PublicSecretStatus,
+  PublicSecretVariable,
+  PublicSecretsView,
+  PublicServiceSummary,
+} from "@dldc/deployer-api";
+
+export function matchesQuery(
+  query: string,
+  ...fields: Array<string | number | boolean | null | undefined>
+): boolean {
+  const needle = query.trim().toLocaleLowerCase();
+  if (needle === "") return true;
+  return fields.some(
+    (field) =>
+      field !== undefined && field !== null && String(field).toLocaleLowerCase().includes(needle),
+  );
+}
+
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${String(count)} ${count === 1 ? singular : plural}`;
+}
+
+export function secretStatusLabel(status: PublicSecretStatus): string {
+  switch (status) {
+    case "set":
+      return "Set";
+    case "default":
+      return "Default";
+    case "missing":
+      return "Missing";
+  }
+}
+
+export function secretTypeLabel(type: PublicSecretVariable["type"]): string {
+  switch (type) {
+    case "string":
+      return "String";
+    case "number":
+      return "Number";
+    case "boolean":
+      return "Boolean";
+    case "json":
+      return "JSON";
+  }
+}
+
+export function expectedValueHint(variable: PublicSecretVariable): string {
+  switch (variable.type) {
+    case "string":
+      return variable.secret
+        ? "Enter a string. The stored value will never be displayed."
+        : "Enter a string value.";
+    case "number":
+      return "Enter a number, such as 42.";
+    case "boolean":
+      return "Enter true or false.";
+    case "json":
+      return "Enter valid JSON text.";
+  }
+}
+
+export function filterServices(
+  services: readonly PublicServiceSummary[],
+  query: string,
+): PublicServiceSummary[] {
+  return services.filter((service) =>
+    matchesQuery(
+      query,
+      service.name,
+      service.image,
+      service.replicas,
+      service.toDelete ? "marked for deletion" : "active",
+    ),
+  );
+}
+
+function variableMatches(
+  groupName: string,
+  variable: PublicSecretVariable,
+  query: string,
+): boolean {
+  return matchesQuery(
+    query,
+    groupName,
+    variable.name,
+    variable.description,
+    secretTypeLabel(variable.type),
+    secretStatusLabel(variable.status),
+    variable.secret ? "secret hidden" : "plain value visible",
+    variable.required ? "required" : "optional",
+    variable.generate ? "generated" : undefined,
+  );
+}
+
+export function filterSecrets(view: PublicSecretsView, query: string) {
+  const needle = query.trim();
+  if (needle === "") {
+    return { groups: view.groups, undeclared: view.undeclared };
+  }
+
+  const groups: PublicSecretGroup[] = [];
+  for (const group of view.groups) {
+    if (matchesQuery(needle, group.name)) {
+      groups.push(group);
+      continue;
+    }
+    const variables = group.variables.filter((variable) =>
+      variableMatches(group.name, variable, needle),
+    );
+    if (variables.length > 0) {
+      groups.push({ ...group, variables });
+    }
+  }
+
+  const undeclared = view.undeclared.filter((name) => matchesQuery(needle, name));
+  return { groups, undeclared };
+}
+
+export function summarizeSecrets(view: PublicSecretsView) {
+  let variables = 0;
+  let set = 0;
+  let defaulted = 0;
+  let missing = 0;
+
+  for (const group of view.groups) {
+    for (const variable of group.variables) {
+      variables += 1;
+      if (variable.status === "set") set += 1;
+      else if (variable.status === "default") defaulted += 1;
+      else missing += 1;
+    }
+  }
+
+  return {
+    groups: view.groups.length,
+    variables,
+    set,
+    default: defaulted,
+    missing,
+    requiredMissing: view.missing.length,
+    undeclared: view.undeclared.length,
+  };
+}
+
+export function backupFileName(): string {
+  return "deployer-secrets-backup.json";
+}

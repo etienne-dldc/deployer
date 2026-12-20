@@ -3,6 +3,9 @@ import { extractApi, parse } from "@dldc/ts-api/server";
 import { describe, expect, it } from "vitest";
 import type { Graph } from "./graph.ts";
 
+// Moved with graph.ts from packages/sdk: keeps the internal schema contract
+// covered alongside the public schema test.
+
 describe("Graph", () => {
   it("is a valid ts-api schema", async () => {
     const source = await readFile(new URL("./graph.ts", import.meta.url), "utf8");

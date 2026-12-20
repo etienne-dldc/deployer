@@ -1,5 +1,5 @@
 import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
-import type { Graph } from "@dldc/deployer-sdk";
+import type { Graph } from "@dldc/deployer-api";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";

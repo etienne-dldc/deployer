@@ -1,4 +1,6 @@
 import { createAdaptorServer } from "@hono/node-server";
+import { GraphClientErreur, type TEngine } from "@dldc/ts-api/server";
+import { parseBody } from "@dldc/ts-api/transports/http/server";
 import { Hono, type Context } from "hono";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -10,25 +12,26 @@ import {
   type ApplyResult,
   type RedeployRequest,
 } from "./pipeline/apply.ts";
+import {
+  createPublicGraphEngine,
+  listServiceSummaries,
+  removeService,
+  ServiceNotFoundError,
+  type ServicesApi,
+} from "./public-graph.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
 import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
-import type { ServiceState } from "@dldc/deployer-sdk";
 import { InvalidPackageError } from "@dldc/deployer-artifact";
+
+export type { ServicesApi };
 
 /** Deploy archives are small; anything bigger is rejected before parsing. */
 export const MAX_APPLY_BYTES = 20 * 1024 * 1024;
 
 export type ApplyHandler = (request: ApplyRequest) => Promise<ApplyResult>;
 export type RedeployHandler = (request: RedeployRequest) => Promise<ApplyResult>;
-
-/** The subset of ServiceManager the public services API needs. */
-export interface ServicesApi {
-  list(): Promise<ServiceState[]>;
-  inspect(name: string): Promise<ServiceState | null>;
-  remove(name: string): Promise<null>;
-}
 
 export function createApp(
   config: Config,
@@ -37,6 +40,7 @@ export function createApp(
   services?: ServicesApi,
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
   redeploy?: RedeployHandler,
+  publicGraphEngine?: TEngine,
 ): Hono {
   const app = new Hono();
 
@@ -55,6 +59,14 @@ export function createApp(
     return services;
   };
 
+  let publicEngine = publicGraphEngine;
+  const requirePublicGraphEngine = (): TEngine => {
+    if (publicEngine === undefined) {
+      publicEngine = createPublicGraphEngine(requireServices(), secrets, obsolete).engine;
+    }
+    return publicEngine;
+  };
+
   const requireRedeploy = (): RedeployHandler => {
     if (redeploy === undefined) {
       throw new Error("redeploy API is not configured");
@@ -63,6 +75,40 @@ export function createApp(
   };
 
   app.get("/status", (context) => context.text("ok"));
+
+  // Deliberately unauthenticated: `POST /api/graph` is the management UI
+  // backend and must only be exposed through an authenticating reverse proxy.
+  // Every other `/api/*` route remains bearer-authenticated.
+  app.post("/api/graph", async (context) => {
+    const engine = requirePublicGraphEngine();
+
+    let rawBody: unknown;
+    try {
+      rawBody = await context.req.json();
+    } catch {
+      return context.json({ error: "request body must be valid JSON" }, 400);
+    }
+
+    let query;
+    try {
+      query = parseBody(rawBody);
+    } catch (error) {
+      return context.json({ error: errorMessage(error) }, 400);
+    }
+
+    try {
+      const result = await engine.run(query);
+      return context.json(result as never);
+    } catch (error) {
+      if (error instanceof SecretValidationError || GraphClientErreur.has(error)) {
+        return context.json({ error: errorMessage(error) }, 400);
+      }
+      if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {
+        return context.json({ error: errorMessage(error) }, 404);
+      }
+      throw error;
+    }
+  });
 
   app.post("/api/apply", async (context) => {
     if (!authorized(context)) {
@@ -114,17 +160,7 @@ export function createApp(
       return context.json({ error: "unauthorized" }, 401);
     }
 
-    const live = await requireServices().list();
-    const obsoleteNames = new Set(await obsolete.read());
-    const entries = live
-      .map((state) => ({
-        name: state.name,
-        image: state.config.image,
-        replicas: state.config.replicas,
-        toDelete: obsoleteNames.has(state.name),
-      }))
-      .sort((a, b) => compareText(a.name, b.name));
-
+    const entries = await listServiceSummaries(requireServices(), obsolete);
     return context.json({ services: entries });
   });
 
@@ -133,16 +169,9 @@ export function createApp(
       return context.json({ error: "unauthorized" }, 401);
     }
 
-    const api = requireServices();
-    const name = context.req.param("name");
-    const live = await api.inspect(name);
-    if (live === null) {
-      return context.json({ error: `service "${name}" not found` }, 404);
-    }
-
-    await api.remove(name);
-    await obsolete.remove(name);
-    return context.json({ name, deleted: true });
+    return context.json(
+      await removeService(requireServices(), obsolete, context.req.param("name")),
+    );
   });
 
   app.get("/api/secrets", async (context) => {
@@ -224,7 +253,7 @@ export function createApp(
     if (error instanceof SecretValidationError) {
       return context.json({ error: error.message }, 400);
     }
-    if (error instanceof SecretNotFoundError) {
+    if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {
       return context.json({ error: error.message }, 404);
     }
     console.error(error);
@@ -241,11 +270,12 @@ export function createServer(
   services?: ServicesApi,
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
   redeploy?: RedeployHandler,
+  publicGraphEngine?: TEngine,
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
   return createAdaptorServer({
-    fetch: createApp(config, apply, secrets, services, obsolete, redeploy).fetch,
+    fetch: createApp(config, apply, secrets, services, obsolete, redeploy, publicGraphEngine).fetch,
   }) as Server;
 }
 
@@ -268,6 +298,6 @@ function asObject(value: unknown, label: string): Record<string, unknown> {
   return value;
 }
 
-function compareText(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

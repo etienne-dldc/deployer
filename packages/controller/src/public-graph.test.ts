@@ -1,0 +1,388 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
+import type { Config } from "./config.ts";
+import { createPublicGraphEngine, type ServicesApi } from "./public-graph.ts";
+import type { ApplyHandler } from "./server.ts";
+import { createServer } from "./server.ts";
+import { SecretsStore } from "./secrets/store.ts";
+import { ObsoleteStore } from "./service/obsolete.ts";
+
+const success: ApplyHandler = async () => ({
+  runId: "run-1",
+  commit: "c0ffee",
+  status: "success",
+  logs: "hello\n",
+});
+
+const servers: ReturnType<typeof createServer>[] = [];
+const directories: string[] = [];
+
+function configFor(directory: string): Config {
+  return {
+    port: 0,
+    host: "127.0.0.1",
+    publicToken: "test-token",
+    rootDir: directory,
+    socketPath: join(directory, "deployer.sock"),
+    dockerSocket: "/var/run/docker.sock",
+    dockerConfigPath: "/root/.docker/config.json",
+    runnerImage: "deployer-runner-base:dev",
+    runTimeoutMs: 120_000,
+  };
+}
+
+function serviceState(name: string, config: ServiceConfig): ServiceState {
+  return { name, config, version: 1 };
+}
+
+function fakeServices(initial: ServiceState[] = []) {
+  const services = new Map(initial.map((service) => [service.name, service]));
+  const removed: string[] = [];
+  const api: ServicesApi = {
+    list: async () => [...services.values()],
+    inspect: async (name) => services.get(name) ?? null,
+    remove: async (name) => {
+      removed.push(name);
+      services.delete(name);
+      return null;
+    },
+  };
+  return { api, services, removed };
+}
+
+async function startGraphServer(
+  options: {
+    services?: ServiceState[];
+    obsolete?: string[];
+    provider?: ServicesApi;
+    declarations?: SecretDeclarations;
+  } = {},
+) {
+  const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
+  directories.push(directory);
+  const config = configFor(directory);
+  const secrets = new SecretsStore(join(directory, "secrets"));
+  const obsolete = new ObsoleteStore(directory);
+  if (options.obsolete !== undefined) {
+    await obsolete.replace(options.obsolete);
+  }
+  if (options.declarations !== undefined) {
+    try {
+      await secrets.ensure(options.declarations);
+    } catch {
+      // Declarations with missing required values are still persisted.
+    }
+  }
+  const fake = fakeServices(options.services);
+  const provider = options.provider ?? fake.api;
+  const { engine } = createPublicGraphEngine(provider, secrets, obsolete);
+  const server = createServer(config, success, secrets, provider, obsolete, undefined, engine);
+  servers.push(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${String(address.port)}`,
+    fake,
+    obsolete,
+    secrets,
+  };
+}
+
+async function graph(
+  baseUrl: string,
+  path: string[],
+  args: unknown[] = [],
+): Promise<{ status: number; headers: Headers; body: any }> {
+  const response = await fetch(`${baseUrl}/api/graph`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path, args }),
+  });
+  return { status: response.status, headers: response.headers, body: await response.json() };
+}
+
+afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        }),
+    ),
+  );
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
+  );
+});
+
+describe("POST /api/graph", () => {
+  it("serves unauthenticated service summaries and removes services", async () => {
+    const { baseUrl, fake, obsolete } = await startGraphServer({
+      services: [
+        serviceState("old-site", { image: "nginx:1.27", replicas: 2 }),
+        serviceState("caddy", { image: "caddy:2", replicas: 1 }),
+      ],
+      obsolete: ["old-site", "kept"],
+    });
+
+    const listed = await graph(baseUrl, ["PublicGraph", "services", "list"]);
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get("cache-control")).toBe("no-store");
+    expect(listed.body).toEqual([
+      { name: "caddy", image: "caddy:2", replicas: 1, toDelete: false },
+      { name: "old-site", image: "nginx:1.27", replicas: 2, toDelete: true },
+    ]);
+
+    const removed = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["old-site"]);
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({ name: "old-site", deleted: true });
+    expect(fake.services.has("old-site")).toBe(false);
+    await expect(obsolete.read()).resolves.toEqual(["kept"]);
+
+    const missing = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["ghost"]);
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'service "ghost" not found' });
+  });
+
+  it("serves secrets view, single writes, generation and bulk writes without auth", async () => {
+    const { baseUrl, secrets } = await startGraphServer({
+      declarations: {
+        app: {
+          SECRET: { description: "Secret", required: false },
+          ENDPOINT: { secret: false, defaultValue: "default-value" },
+          COUNT: { type: "number", secret: false, required: false },
+          GEN: { secret: false, generate: true, length: 10 },
+          FIXED: { secret: false, required: false },
+        },
+      },
+    });
+
+    const initial = await graph(baseUrl, ["PublicGraph", "secrets", "view"]);
+    expect(initial.status).toBe(200);
+    expect(initial.body.missing).toEqual([]);
+    const appGroup = initial.body.groups.find((group: { name: string }) => group.name === "app");
+    expect(appGroup.variables.find((v: { name: string }) => v.name === "ENDPOINT")).toMatchObject({
+      status: "default",
+      value: "default-value",
+    });
+    expect(JSON.stringify(initial.body)).not.toContain("SET_SECRET_VALUE");
+
+    const set = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "setValue"],
+      ["app", "SECRET", "SET_SECRET_VALUE"],
+    );
+    expect(set.status).toBe(200);
+    expect(set.body).toMatchObject({ name: "SECRET", status: "set" });
+    expect(set.body).not.toHaveProperty("value");
+
+    const view = await graph(baseUrl, ["PublicGraph", "secrets", "view"]);
+    expect(JSON.stringify(view.body)).not.toContain("SET_SECRET_VALUE");
+
+    const deleted = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "deleteValue"],
+      ["app", "SECRET"],
+    );
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toMatchObject({ name: "SECRET", status: "missing" });
+
+    const generated = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "generateValue"],
+      ["app", "GEN"],
+    );
+    expect(generated.status).toBe(200);
+    expect(generated.body).toMatchObject({ name: "GEN", status: "set" });
+    expect(generated.body.value).toMatch(/^[A-Za-z0-9]{10}$/);
+
+    const bulk = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "setGroup"],
+      [
+        "app",
+        [
+          { name: "SECRET", value: "bulk-secret" },
+          { name: "COUNT", value: "42" },
+        ],
+      ],
+    );
+    expect(bulk.status).toBe(200);
+    expect(bulk.body).toMatchObject({ name: "app" });
+    expect(bulk.body.variables.find((v: { name: string }) => v.name === "SECRET")).toMatchObject({
+      status: "set",
+    });
+    expect(bulk.body.variables.find((v: { name: string }) => v.name === "COUNT")).toMatchObject({
+      status: "set",
+      value: "42",
+    });
+    await expect(secrets.backup()).resolves.toEqual({
+      version: 1,
+      groups: {
+        app: {
+          COUNT: "42",
+          GEN: generated.body.value,
+          SECRET: "bulk-secret",
+        },
+      },
+    });
+  });
+
+  it("backs up canonical pretty JSON and restores from backup text", async () => {
+    const source = await startGraphServer({
+      declarations: {
+        app: {
+          SECRET: { required: false },
+          NUMBER: { type: "number", secret: false, required: false },
+        },
+      },
+    });
+    await source.secrets.setValue("app", "SECRET", "plain-secret");
+    await source.secrets.setValue("app", "NUMBER", "42");
+
+    const backup = await graph(source.baseUrl, ["PublicGraph", "secrets", "backup"]);
+    expect(backup.status).toBe(200);
+    expect(typeof backup.body).toBe("string");
+    const expected = {
+      version: 1,
+      groups: { app: { NUMBER: "42", SECRET: "plain-secret" } },
+    };
+    expect(backup.body).toBe(`${JSON.stringify(expected, null, 2)}\n`);
+
+    const target = await startGraphServer({
+      declarations: {
+        app: {
+          SECRET: { required: false },
+          NUMBER: { type: "number", secret: false, required: false },
+          EXTRA: { secret: false, required: false },
+        },
+      },
+    });
+    await target.secrets.setValue("app", "EXTRA", "keep-me");
+
+    const restored = await graph(
+      target.baseUrl,
+      ["PublicGraph", "secrets", "restore"],
+      [backup.body],
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.body.restored).toEqual({ groups: 1, variables: 2 });
+    expect(JSON.stringify(restored.body)).not.toContain("plain-secret");
+    const appGroup = restored.body.view.groups.find(
+      (group: { name: string }) => group.name === "app",
+    );
+    expect(appGroup.variables.find((v: { name: string }) => v.name === "SECRET")).toMatchObject({
+      status: "set",
+    });
+    expect(appGroup.variables.find((v: { name: string }) => v.name === "EXTRA")).toMatchObject({
+      status: "set",
+      value: "keep-me",
+    });
+
+    const invalid = await graph(target.baseUrl, ["PublicGraph", "secrets", "restore"], ["{"]);
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toEqual({ error: "secrets backup is not valid JSON" });
+
+    const invalidShape = await graph(
+      target.baseUrl,
+      ["PublicGraph", "secrets", "restore"],
+      [JSON.stringify({ version: 2, groups: {} })],
+    );
+    expect(invalidShape.status).toBe(400);
+  });
+
+  it("maps validation and not-found errors to 400/404 JSON errors", async () => {
+    const { baseUrl } = await startGraphServer({
+      declarations: {
+        app: {
+          COUNT: { type: "number", secret: false, required: false },
+          FIXED: { secret: false, required: false },
+        },
+      },
+    });
+
+    const malformed = await fetch(`${baseUrl}/api/graph`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{",
+    });
+    expect(malformed.status).toBe(400);
+    await expect(malformed.json()).resolves.toEqual({
+      error: "request body must be valid JSON",
+    });
+
+    const badShape = await fetch(`${baseUrl}/api/graph`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: "services.list", args: [] }),
+    });
+    expect(badShape.status).toBe(400);
+    await expect(badShape.json()).resolves.toMatchObject({ error: expect.any(String) });
+
+    const badArgs = await graph(baseUrl, ["PublicGraph", "secrets", "setValue"], ["app"]);
+    expect(badArgs.status).toBe(400);
+    expect(badArgs.body).toMatchObject({ error: expect.any(String) });
+
+    const badValue = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "setValue"],
+      ["app", "COUNT", "nope"],
+    );
+    expect(badValue.status).toBe(400);
+    expect(badValue.body).toMatchObject({ error: expect.stringMatching(/number/) });
+
+    const notGenerate = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "generateValue"],
+      ["app", "FIXED"],
+    );
+    expect(notGenerate.status).toBe(400);
+    expect(notGenerate.body).toMatchObject({ error: expect.stringMatching(/generate/) });
+
+    const unknownName = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "setValue"],
+      ["app", "UNKNOWN", "x"],
+    );
+    expect(unknownName.status).toBe(404);
+    expect(unknownName.body).toEqual({
+      error: 'secret "app/UNKNOWN" is not declared',
+    });
+
+    const unknownGroup = await graph(
+      baseUrl,
+      ["PublicGraph", "secrets", "setGroup"],
+      ["nope", [{ name: "A", value: "x" }]],
+    );
+    expect(unknownGroup.status).toBe(404);
+  });
+
+  it("returns 500 for unexpected provider failures", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { baseUrl } = await startGraphServer({
+        provider: {
+          list: async () => {
+            throw new Error("docker unavailable");
+          },
+          inspect: async () => null,
+          remove: async () => null,
+        },
+      });
+
+      const response = await graph(baseUrl, ["PublicGraph", "services", "list"]);
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ error: "internal server error" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

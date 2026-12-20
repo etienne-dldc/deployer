@@ -6,6 +6,7 @@ const ssh2Stub = fromRoot("./packages/controller/src/docker/ssh2-stub.ts");
 const tsconfig = fromRoot("./tsconfig.json");
 const workspaceAlias = {
   "@dldc/deployer-sdk": fromRoot("./packages/sdk/src/index.ts"),
+  "@dldc/deployer-api": fromRoot("./packages/api/src/index.ts"),
   "@dldc/deployer-artifact": fromRoot("./packages/artifact/src/index.ts"),
 };
 
@@ -16,10 +17,12 @@ export default defineConfig({
 
   test: {
     include: [
+      "packages/api/**/*.test.ts",
       "packages/artifact/**/*.test.ts",
       "packages/cli/**/*.test.ts",
       "packages/sdk/**/*.test.ts",
       "packages/controller/**/*.test.ts",
+      "packages/web/**/*.test.ts",
       "scripts/**/*.test.ts",
     ],
     environment: "node",
@@ -85,6 +88,7 @@ export default defineConfig({
           "@dldc/deployer-artifact",
           "@dldc/ts-api",
           "@dldc/ts-api/*",
+          "@dldc/ts-api/transports/http/server",
           "@hono/node-server",
           "@hono/node-server/*",
           "dockerode",

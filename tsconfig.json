@@ -3,7 +3,8 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
     "types": ["node"],
     "allowImportingTsExtensions": true,
     "allowSyntheticDefaultImports": true,
@@ -16,8 +17,15 @@
     "isolatedModules": true,
     "paths": {
       "@dldc/deployer-sdk": ["./packages/sdk/src/index.ts"],
+      "@dldc/deployer-api": ["./packages/api/src/index.ts"],
       "@dldc/deployer-artifact": ["./packages/artifact/src/index.ts"]
     }
   },
-  "include": ["packages/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mts", "vite.config.ts"]
+  "include": [
+    "packages/**/*.ts",
+    "packages/**/*.tsx",
+    "scripts/**/*.ts",
+    "scripts/**/*.mts",
+    "vite.config.ts"
+  ]
 }
