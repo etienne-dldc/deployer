@@ -68,7 +68,7 @@ describe("readDeployPackage", () => {
   it("requires the controller's API version", () => {
     expect(() =>
       readDeployPackage(makePackage({}, { deployer: { api: DEPLOY_API_VERSION + 1 } })),
-    ).toThrow(/targets deployer API 2/);
+    ).toThrow(/targets deployer API 3/);
 
     expect(() => readDeployPackage(makePackage({}, { deployer: undefined }))).toThrow(
       /targets deployer API \(none\)/,

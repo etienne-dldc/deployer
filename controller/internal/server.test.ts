@@ -24,7 +24,7 @@ class FakeServices implements ServiceManager {
 
   async create(name: string, config: ServiceConfig): Promise<ServiceVersion> {
     if (this.services.has(name)) throw new Error(`service "${name}" already exists`);
-    this.services.set(name, { config, version: 1 });
+    this.services.set(name, { name, config, version: 1 });
     return { version: 1 };
   }
 
@@ -33,7 +33,7 @@ class FakeServices implements ServiceManager {
     if (!live) throw new Error(`service "${name}" does not exist`);
     if (live.version !== version) throw new Error("out of sequence");
     const next = live.version + 1;
-    this.services.set(name, { config, version: next });
+    this.services.set(name, { name, config, version: next });
     return { version: next };
   }
 
@@ -85,18 +85,17 @@ describe("internal socket", () => {
     await expect(executeQuery(q.Graph.meta.version(), options)).resolves.toBe(PROTOCOL_VERSION);
     await expect(executeQuery(q.Graph.meta.run(), options)).resolves.toEqual({
       id: "run-1",
-      commit: "c0ffee",
     });
   });
 
-  it("creates, inspects, updates and removes a service", async () => {
+  it("creates, inspects and updates a service", async () => {
     await expect(executeQuery(q.Graph.service.inspect("hello"), options)).resolves.toBeNull();
     await expect(executeQuery(q.Graph.service.create("hello", hello), options)).resolves.toEqual({
       version: 1,
     });
 
     const live = await executeQuery(q.Graph.service.inspect("hello"), options);
-    expect(live).toEqual({ config: hello, version: 1 });
+    expect(live).toEqual({ name: "hello", config: hello, version: 1 });
     await expect(executeQuery(q.Graph.service.list(), options)).resolves.toEqual([live]);
 
     await expect(
@@ -109,8 +108,21 @@ describe("internal socket", () => {
     await expect(
       executeQuery(q.Graph.wait.serviceConverged("hello", {}), options),
     ).resolves.toBeNull();
-    await expect(executeQuery(q.Graph.service.remove("hello"), options)).resolves.toBeNull();
-    await expect(executeQuery(q.Graph.service.inspect("hello"), options)).resolves.toBeNull();
+  });
+
+  it("exposes clear placeholders for the later controller slices", async () => {
+    await expect(executeQuery(q.Graph.service.setObsolete(["old"]), options)).rejects.toThrow(
+      "service.setObsolete is not implemented yet",
+    );
+    await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).rejects.toThrow(
+      "network.ensure is not implemented yet",
+    );
+    await expect(executeQuery(q.Graph.secrets.ensure([]), options)).rejects.toThrow(
+      "secrets.ensure is not implemented yet",
+    );
+    await expect(executeQuery(q.Graph.image.resolve("nginx:latest"), options)).rejects.toThrow(
+      "image.resolve is not implemented yet",
+    );
   });
 
   it("rejects a stale version", async () => {

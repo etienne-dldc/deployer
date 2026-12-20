@@ -14,6 +14,7 @@ interface FakeOptions {
   update?: () => unknown;
   remove?: () => unknown;
   create?: () => unknown;
+  listServices?: () => unknown[];
   tasks?: unknown[];
   onUpdate?: (options: unknown) => void;
 }
@@ -32,7 +33,7 @@ function fakeDocker(options: FakeOptions = {}): Docker {
       remove: async () => (options.remove ? await options.remove() : {}),
     }),
     createService: async () => (options.create ? await options.create() : {}),
-    listServices: async () => [],
+    listServices: async () => options.listServices?.() ?? [],
     listTasks: async () => options.tasks ?? [],
   };
 
@@ -66,9 +67,35 @@ describe("createServiceManager", () => {
     );
 
     await expect(manager.inspect("web")).resolves.toEqual({
+      name: "web",
       config: { image: "nginx", replicas: 2 },
       version: 12,
     });
+  });
+
+  it("uses the spec name when listing services", async () => {
+    const manager = createServiceManager(
+      fakeDocker({
+        listServices: () => [
+          {
+            Spec: {
+              Name: "api",
+              TaskTemplate: { ContainerSpec: { Image: "nginx" } },
+              Mode: { Replicated: { Replicas: 1 } },
+            },
+            Version: { Index: 5 },
+          },
+        ],
+      }),
+    );
+
+    await expect(manager.list()).resolves.toEqual([
+      {
+        name: "api",
+        config: { image: "nginx", replicas: 1 },
+        version: 5,
+      },
+    ]);
   });
 
   it("re-inspects after create to return the new version", async () => {

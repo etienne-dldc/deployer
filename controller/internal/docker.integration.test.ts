@@ -70,7 +70,6 @@ describe.skipIf(!enabled)("docker integration", () => {
     await expect(executeQuery(q.Graph.meta.version(), options)).resolves.toBe(PROTOCOL_VERSION);
     await expect(executeQuery(q.Graph.meta.run(), options)).resolves.toEqual({
       id: "it-run",
-      commit: "0000000",
     });
 
     await expect(
@@ -98,12 +97,16 @@ describe.skipIf(!enabled)("docker integration", () => {
 
     const live = await executeQuery(q.Graph.service.inspect(name), options);
     expect(live).not.toBeNull();
+    expect(live?.name).toBe(name);
     expect(equal(live?.config, desired)).toBe(true);
     expect(live?.version).toBe(created.version);
 
     const all = await executeQuery(q.Graph.service.list(), options);
     expect(
-      all.some((service) => service.config.labels?.some((label) => label.value === name)),
+      all.some(
+        (service) =>
+          service.name === name && service.config.labels?.some((label) => label.value === name),
+      ),
     ).toBe(true);
 
     await expect(
@@ -130,7 +133,7 @@ describe.skipIf(!enabled)("docker integration", () => {
       executeQuery(q.Graph.service.update(name, desired, { version: created.version }), options),
     ).rejects.toThrow(/changed since version/);
 
-    await expect(executeQuery(q.Graph.service.remove(name), options)).resolves.toBeNull();
+    await expect(services.remove(name)).resolves.toBeNull();
     await expect(executeQuery(q.Graph.service.inspect(name), options)).resolves.toBeNull();
   }, 240_000);
 

@@ -33,5 +33,5 @@ export default async function deploy({ service, wait, log, equal, run }) {
 
   await wait.serviceConverged(name, { timeoutMs: 90_000 });
   log.info(`${name} is running`);
-  log.info(`applied by run ${run.id} (${run.commit})`);
+  log.info(`applied by run ${run.id}${run.digest ? ` (${run.digest})` : ""}`);
 }

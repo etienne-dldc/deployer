@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { SecretDeclarations } from "../sdk/context.ts";
 import type { ServiceConfig } from "../sdk/graph.ts";
 import { createHarness } from "./harness-context.ts";
 
@@ -11,6 +12,7 @@ interface Recorded {
 }
 
 const config: ServiceConfig = { image: "nginx", replicas: 1 };
+const run = { id: "run-1" };
 
 describe("createHarness", () => {
   let packageDir: string;
@@ -26,31 +28,102 @@ describe("createHarness", () => {
     await rm(packageDir, { recursive: true, force: true });
   });
 
-  it("fetches the run and routes service calls to the graph", async () => {
+  it("fetches the run and routes calls to the graph", async () => {
     const calls: Recorded[] = [];
     const harness = await createHarness({
       packageDir,
       call: async (path, args) => {
         calls.push({ path, args });
-        if (path.join(".") === "Graph.meta.run") return { id: "run-1", commit: "c0ffee" } as never;
+        if (path.join(".") === "Graph.meta.run") return run as never;
         if (path.join(".") === "Graph.service.inspect") return null as never;
         if (path.join(".") === "Graph.service.create") return { version: 1 } as never;
+        if (path.join(".") === "Graph.network.ensure") return true as never;
+        if (path.join(".") === "Graph.image.resolve") return "nginx@sha256:abc" as never;
+        if (path.join(".") === "Graph.secrets.ensure") {
+          return {
+            values: [
+              { group: "caddy", name: "ENDPOINT", value: "ovh-eu" },
+              { group: "caddy", name: "KEY", value: "generated-key" },
+            ],
+            generated: ["caddy/KEY"],
+            undeclared: ["caddy/OLD"],
+          } as never;
+        }
         return null as never;
       },
     });
 
-    expect(harness.context.run).toEqual({ id: "run-1", commit: "c0ffee" });
+    expect(harness.context.run).toEqual({ id: "run-1" });
 
     await expect(harness.context.service.inspect("hello")).resolves.toBeNull();
     await expect(harness.context.service.create("hello", config)).resolves.toEqual({ version: 1 });
     await expect(harness.context.wait.serviceConverged("hello")).resolves.toBeUndefined();
-    await harness.context.service.remove("hello");
+    await expect(harness.context.service.setObsolete(["old"])).resolves.toBeNull();
+    await expect(harness.context.network.ensure("apps")).resolves.toBe(true);
+    await expect(harness.context.image.resolve("nginx:latest")).resolves.toBe("nginx@sha256:abc");
+
+    const declarations: SecretDeclarations = {
+      caddy: {
+        ENDPOINT: { description: "OVH endpoint", secret: false, defaultValue: "ovh-eu" },
+        KEY: { generate: true },
+      },
+    };
+    await expect(harness.context.secrets.ensure(declarations)).resolves.toEqual({
+      values: {
+        caddy: {
+          ENDPOINT: "ovh-eu",
+          KEY: "generated-key",
+        },
+      },
+      generated: ["caddy/KEY"],
+      undeclared: ["caddy/OLD"],
+    });
 
     expect(calls.slice(1)).toEqual([
       { path: ["Graph", "service", "inspect"], args: ["hello"] },
       { path: ["Graph", "service", "create"], args: ["hello", config] },
       { path: ["Graph", "wait", "serviceConverged"], args: ["hello", {}] },
-      { path: ["Graph", "service", "remove"], args: ["hello"] },
+      { path: ["Graph", "service", "setObsolete"], args: [["old"]] },
+      { path: ["Graph", "network", "ensure"], args: ["apps", {}] },
+      { path: ["Graph", "image", "resolve"], args: ["nginx:latest"] },
+      {
+        path: ["Graph", "secrets", "ensure"],
+        args: [
+          [
+            {
+              group: "caddy",
+              name: "ENDPOINT",
+              declaration: {
+                description: "OVH endpoint",
+                secret: false,
+                defaultValue: "ovh-eu",
+              },
+            },
+            {
+              group: "caddy",
+              name: "KEY",
+              declaration: { generate: true },
+            },
+          ],
+        ],
+      },
+    ]);
+  });
+
+  it("passes network options through", async () => {
+    const calls: Recorded[] = [];
+    const harness = await createHarness({
+      packageDir,
+      call: async (path, args) => {
+        calls.push({ path, args });
+        if (path.join(".") === "Graph.meta.run") return run as never;
+        return true as never;
+      },
+    });
+
+    await expect(harness.context.network.ensure("apps", { attachable: true })).resolves.toBe(true);
+    expect(calls.slice(1)).toEqual([
+      { path: ["Graph", "network", "ensure"], args: ["apps", { attachable: true }] },
     ]);
   });
 
@@ -60,7 +133,7 @@ describe("createHarness", () => {
       packageDir,
       call: async (path, args) => {
         calls.push({ path, args });
-        if (path.join(".") === "Graph.meta.run") return { id: "run-1", commit: "c0ffee" } as never;
+        if (path.join(".") === "Graph.meta.run") return run as never;
         return null as never;
       },
     });
@@ -79,8 +152,7 @@ describe("createHarness", () => {
   it("reads and lists package assets", async () => {
     const harness = await createHarness({
       packageDir,
-      call: async (path) =>
-        (path.join(".") === "Graph.meta.run" ? { id: "run-1", commit: "c0ffee" } : null) as never,
+      call: async (path) => (path.join(".") === "Graph.meta.run" ? run : null) as never,
     });
 
     await expect(harness.context.readTextAsset("assets/note.txt")).resolves.toBe("hello asset\n");
@@ -93,8 +165,7 @@ describe("createHarness", () => {
   it("refuses asset paths outside the package", async () => {
     const harness = await createHarness({
       packageDir,
-      call: async (path) =>
-        (path.join(".") === "Graph.meta.run" ? { id: "run-1", commit: "c0ffee" } : null) as never,
+      call: async (path) => (path.join(".") === "Graph.meta.run" ? run : null) as never,
     });
 
     await expect(harness.context.readTextAsset("../outside.txt")).rejects.toThrow(
@@ -105,8 +176,7 @@ describe("createHarness", () => {
   it("compares configs the way the controller does", async () => {
     const harness = await createHarness({
       packageDir,
-      call: async (path) =>
-        (path.join(".") === "Graph.meta.run" ? { id: "run-1", commit: "c0ffee" } : null) as never,
+      call: async (path) => (path.join(".") === "Graph.meta.run" ? run : null) as never,
     });
 
     const reordered: ServiceConfig = {

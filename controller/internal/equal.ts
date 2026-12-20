@@ -1,13 +1,23 @@
 import { isDeepStrictEqual } from "node:util";
-import type { EnvVar, Label, ServiceConfig, ServicePort } from "../../sdk/graph.ts";
+import type {
+  EnvVar,
+  Label,
+  ServiceConfig,
+  ServiceFile,
+  ServiceMount,
+  ServiceNetwork,
+  ServicePort,
+} from "../../sdk/graph.ts";
 
 /**
  * Compare a desired `ServiceConfig` with `inspect().config`.
  *
- * `env`, `labels` and `ports` encode maps and sets, not sequences: Docker
- * returns them in its own order (env comes back sorted by name), so comparing
- * them positionally would report a difference on every run. They are compared
- * as unordered entries; `command` stays ordered because it is a sequence.
+ * `env`, `labels`, `ports`, `networks`, `mounts` and `files` encode maps and
+ * sets, not sequences: Docker returns them in its own order (env comes back
+ * sorted by name), so comparing them positionally would report a difference on
+ * every run. They are compared as unordered entries, with network aliases also
+ * treated as a set; `command` and `reload` stay ordered because they are
+ * sequences. Policies and `stopGracePeriodMs` are compared deeply.
  *
  * Values that do not look like a `ServiceConfig` fall back to a deep compare,
  * so the helper is still usable for plain JSON.
@@ -23,7 +33,16 @@ export function equal(a: unknown, b: unknown): boolean {
     isDeepStrictEqual(compact(a.command), compact(b.command)) &&
     isDeepStrictEqual(sortedPairs(a.env), sortedPairs(b.env)) &&
     isDeepStrictEqual(sortedPairs(a.labels), sortedPairs(b.labels)) &&
-    isDeepStrictEqual(sortedPorts(a.ports), sortedPorts(b.ports))
+    isDeepStrictEqual(sortedPorts(a.ports), sortedPorts(b.ports)) &&
+    isDeepStrictEqual(sortedNetworks(a.networks), sortedNetworks(b.networks)) &&
+    isDeepStrictEqual(sortedMounts(a.mounts), sortedMounts(b.mounts)) &&
+    isDeepStrictEqual(sortedFiles(a.files), sortedFiles(b.files)) &&
+    isDeepStrictEqual(compact(a.reload), compact(b.reload)) &&
+    isDeepStrictEqual(a.healthcheck, b.healthcheck) &&
+    isDeepStrictEqual(a.restart, b.restart) &&
+    isDeepStrictEqual(a.update, b.update) &&
+    isDeepStrictEqual(a.rollback, b.rollback) &&
+    a.stopGracePeriodMs === b.stopGracePeriodMs
   );
 }
 
@@ -37,12 +56,66 @@ function compact<T>(values: T[] | undefined): T[] | undefined {
   return values === undefined || values.length === 0 ? undefined : values;
 }
 
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function sortedPairs(entries: (EnvVar | Label)[] | undefined): (EnvVar | Label)[] | undefined {
   if (entries === undefined || entries.length === 0) return undefined;
-  return [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return [...entries].sort((a, b) => compareText(a.name, b.name));
 }
 
 function sortedPorts(ports: ServicePort[] | undefined): ServicePort[] | undefined {
   if (ports === undefined || ports.length === 0) return undefined;
   return [...ports].sort((a, b) => a.target - b.target || a.published - b.published);
+}
+
+function sortedNetworks(
+  networks: ServiceNetwork[] | undefined,
+): { name: string; aliases: string[] | undefined }[] | undefined {
+  if (networks === undefined || networks.length === 0) return undefined;
+  return networks
+    .map((network) => ({
+      name: network.name,
+      aliases:
+        network.aliases === undefined || network.aliases.length === 0
+          ? undefined
+          : [...network.aliases].sort(compareText),
+    }))
+    .sort((a, b) => compareText(a.name, b.name));
+}
+
+function sortedMounts(
+  mounts: ServiceMount[] | undefined,
+):
+  | { type: ServiceMount["type"]; source: string; target: string; readOnly: true | undefined }[]
+  | undefined {
+  if (mounts === undefined || mounts.length === 0) return undefined;
+  return mounts
+    .map((mount) => ({
+      type: mount.type,
+      source: mount.source,
+      target: mount.target,
+      readOnly: mount.readOnly === true ? (true as const) : undefined,
+    }))
+    .sort(
+      (a, b) =>
+        compareText(a.target, b.target) ||
+        compareText(a.source, b.source) ||
+        compareText(a.type, b.type),
+    );
+}
+
+function sortedFiles(
+  files: ServiceFile[] | undefined,
+): { target: string; content: string; mode: number | undefined }[] | undefined {
+  if (files === undefined || files.length === 0) return undefined;
+  return files
+    .map((file) => ({ target: file.target, content: file.content, mode: file.mode }))
+    .sort(
+      (a, b) =>
+        compareText(a.target, b.target) ||
+        compareText(a.content, b.content) ||
+        (a.mode ?? -1) - (b.mode ?? -1),
+    );
 }

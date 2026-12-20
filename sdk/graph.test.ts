@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { parse } from "@dldc/ts-api/server";
+import { extractApi, parse } from "@dldc/ts-api/server";
 import { describe, expect, it } from "vitest";
 import type { Graph } from "./graph.ts";
 
@@ -9,7 +9,24 @@ describe("Graph", () => {
     const graph = parse<{ Graph: Graph }>(source);
 
     expect(graph.Graph.meta.version).toBeDefined();
+    expect(graph.Graph.meta.run).toBeDefined();
+    expect(graph.Graph.meta.log).toBeDefined();
     expect(graph.Graph.service.inspect).toBeDefined();
+    expect(graph.Graph.service.list).toBeDefined();
+    expect(graph.Graph.service.create).toBeDefined();
+    expect(graph.Graph.service.update).toBeDefined();
+    expect(graph.Graph.service.setObsolete).toBeDefined();
     expect(graph.Graph.wait.serviceConverged).toBeDefined();
+    expect(graph.Graph.network.ensure).toBeDefined();
+    expect(graph.Graph.secrets.ensure).toBeDefined();
+    expect(graph.Graph.image.resolve).toBeDefined();
+
+    const api = extractApi(graph, ["Graph"]);
+    const service = api.entries[0]?.children.find((child) => child.name === "service");
+    expect(service?.kind).toBe("namespace");
+    if (service?.kind === "namespace") {
+      expect(service.children.map((child) => child.name)).toContain("setObsolete");
+      expect(service.children.map((child) => child.name)).not.toContain("remove");
+    }
   });
 });

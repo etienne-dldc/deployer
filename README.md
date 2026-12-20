@@ -38,7 +38,7 @@ package/assets/…            ← optional files the deploy code reads
   "type": "module",
   "main": "dist/deploy.js",
   "files": ["dist"],
-  "deployer": { "api": 1 }
+  "deployer": { "api": 2 }
 }
 ```
 
@@ -46,7 +46,7 @@ package/assets/…            ← optional files the deploy code reads
 import type { DeployContext } from "@dldc/deployer-sdk";
 
 export default async function deploy({ service, wait, log, equal, run }: DeployContext) {
-  log.info(`deploying from ${run.commit.slice(0, 12)}`);
+  log.info(`deploying run ${run.id}`);
 
   const live = await service.inspect("hello");
   if (live === null) await service.create("hello", config);
@@ -64,7 +64,7 @@ never moves them).
 Rules enforced by both the CLI and the controller:
 
 - gzipped npm tarball, entries under `package/`;
-- `type: "module"`, entry inside the package, `deployer.api: 1`;
+- `type: "module"`, entry inside the package, `deployer.api: 2`;
 - no `dependencies` unless `node_modules/` is shipped (`bundledDependencies`,
   the escape hatch for native modules);
 - otherwise no unresolved bare specifiers — bundle, or import packages with
@@ -190,7 +190,7 @@ One version, one `v*` tag, two packages, both with npm
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # inspect both before tagging
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.4.0 && git push origin v0.4.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -198,8 +198,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.2.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.2.0 --help
+npm view @dldc/deployer-cli@0.4.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.4.0 --help
 npm audit signatures
 ```
 
@@ -217,7 +217,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.2.0` for both packages with provenance.
+`0.4.0` for both packages with provenance.
 
 ## Design
 

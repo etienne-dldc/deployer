@@ -1,9 +1,18 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
-import type { DeployContext, DeployLogger, DeployServiceApi } from "../sdk/context.ts";
+import type {
+  DeployContext,
+  DeployLogger,
+  DeployServiceApi,
+  SecretDeclarations,
+  SecretSnapshot,
+  SecretValues,
+} from "../sdk/context.ts";
 import type {
   LogLevel,
   RunInfo,
+  SecretDeclarationEntry,
+  SecretSnapshotWire,
   ServiceState,
   ServiceVersion,
   WaitServiceOptions,
@@ -51,7 +60,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
       options.call<ServiceVersion>(["Graph", "service", "create"], [name, config]),
     update: (name, config, version) =>
       options.call<ServiceVersion>(["Graph", "service", "update"], [name, config, version]),
-    remove: (name) => options.call<null>(["Graph", "service", "remove"], [name]),
+    setObsolete: (names) => options.call<null>(["Graph", "service", "setObsolete"], [names]),
   };
 
   const context: DeployContext = {
@@ -64,6 +73,22 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
         await options.call<null>(["Graph", "wait", "serviceConverged"], [name, waitOptions ?? {}]);
       },
     },
+    network: {
+      ensure: (name, networkOptions) =>
+        options.call<boolean>(["Graph", "network", "ensure"], [name, networkOptions ?? {}]),
+    },
+    secrets: {
+      async ensure(declarations: SecretDeclarations): Promise<SecretSnapshot> {
+        const snapshot = await options.call<SecretSnapshotWire>(
+          ["Graph", "secrets", "ensure"],
+          [secretDeclarationEntries(declarations)],
+        );
+        return secretSnapshotFromWire(snapshot);
+      },
+    },
+    image: {
+      resolve: (ref) => options.call<string>(["Graph", "image", "resolve"], [ref]),
+    },
     equal,
     readAsset: (path) => readFile(resolveAsset(packageDir, path)),
     readTextAsset: async (path) => readFile(resolveAsset(packageDir, path), "utf8"),
@@ -75,6 +100,30 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     flushLogs: async () => {
       await Promise.allSettled(pending.splice(0));
     },
+  };
+}
+
+function secretDeclarationEntries(declarations: SecretDeclarations): SecretDeclarationEntry[] {
+  const entries: SecretDeclarationEntry[] = [];
+  for (const [group, variables] of Object.entries(declarations)) {
+    for (const [name, declaration] of Object.entries(variables)) {
+      entries.push({ group, name, declaration });
+    }
+  }
+  return entries;
+}
+
+function secretSnapshotFromWire(snapshot: SecretSnapshotWire): SecretSnapshot {
+  const values: SecretValues = {};
+  for (const entry of snapshot.values) {
+    const group = values[entry.group] ?? {};
+    group[entry.name] = entry.value;
+    values[entry.group] = group;
+  }
+  return {
+    values,
+    generated: snapshot.generated,
+    undeclared: snapshot.undeclared,
   };
 }
 

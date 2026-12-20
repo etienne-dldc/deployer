@@ -16,7 +16,7 @@ export function createResolvers(graph: DeployerGraph, services: ServiceManager):
 
     fn(graph.Graph.meta.run, (context) => {
       const run = context.getOrFail(RunKey.Consumer);
-      return { id: run.id, commit: run.commit };
+      return { id: run.id };
     }),
 
     fn(graph.Graph.meta.log, (context, [level, message]) => {
@@ -34,10 +34,24 @@ export function createResolvers(graph: DeployerGraph, services: ServiceManager):
       services.update(name, config, options.version),
     ),
 
-    fn(graph.Graph.service.remove, (_context, [name]) => services.remove(name)),
+    fn(graph.Graph.service.setObsolete, () => {
+      throw new Error("service.setObsolete is not implemented yet");
+    }),
 
     fn(graph.Graph.wait.serviceConverged, (_context, [name, options]) =>
       services.serviceConverged(name, options.timeoutMs),
     ),
+
+    fn(graph.Graph.network.ensure, () => {
+      throw new Error("network.ensure is not implemented yet");
+    }),
+
+    fn(graph.Graph.secrets.ensure, () => {
+      throw new Error("secrets.ensure is not implemented yet");
+    }),
+
+    fn(graph.Graph.image.resolve, () => {
+      throw new Error("image.resolve is not implemented yet");
+    }),
   ];
 }

@@ -9,6 +9,6 @@
   "type": "module",
   "main": "index.js",
   "deployer": {
-    "api": 1
+    "api": 2
   }
 }

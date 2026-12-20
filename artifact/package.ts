@@ -4,7 +4,7 @@ import { InvalidPackageError } from "./errors.ts";
 import { extractEntries, parseTar, type ArchiveEntry } from "./tar.ts";
 
 /** The runtime contract the artifact targets. Bump only on a breaking change. */
-export const DEPLOY_API_VERSION = 1;
+export const DEPLOY_API_VERSION = 2;
 
 const PREFIX = "package/";
 const GZIP_MAGIC = [0x1f, 0x8b] as const;

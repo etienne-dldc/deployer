@@ -49,6 +49,7 @@ export function createServiceManager(docker: Docker): ServiceManager {
       throw new Error(`service "${name}" has no spec`);
     }
     return {
+      name,
       config: fromSwarm(live.Spec),
       version: live.Version?.Index ?? 0,
     };
@@ -58,7 +59,7 @@ export function createServiceManager(docker: Docker): ServiceManager {
     async inspect(name) {
       const live = await inspectLive(name);
       if (!live || !live.Spec) return null;
-      return { config: fromSwarm(live.Spec), version: live.Version?.Index ?? 0 };
+      return { name, config: fromSwarm(live.Spec), version: live.Version?.Index ?? 0 };
     },
 
     async list() {
@@ -66,6 +67,7 @@ export function createServiceManager(docker: Docker): ServiceManager {
       return services
         .filter((service) => service.Spec !== undefined)
         .map((service) => ({
+          name: service.Spec?.Name ?? "",
           config: fromSwarm(service.Spec as Docker.ServiceSpec),
           version: service.Version?.Index ?? 0,
         }));
