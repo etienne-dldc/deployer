@@ -10,6 +10,7 @@ import { RunTokenStore } from "../internal/tokens.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { DeployRepository } from "./repo.ts";
 import type { RunDeployContainerOptions, RunDeployContainerResult } from "./run.ts";
+import { DeployRunStore } from "./runs.ts";
 
 const runDeployContainer = vi.hoisted(() =>
   vi.fn<
@@ -36,6 +37,7 @@ const packageManifest = {
 let directory: string;
 let repository: DeployRepository;
 let obsolete: ObsoleteStore;
+let runs: DeployRunStore;
 let tokens: RunTokenStore;
 let apply: ApplyService;
 
@@ -43,6 +45,7 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "deployer-apply-"));
   repository = new DeployRepository(join(directory, "repo"));
   obsolete = new ObsoleteStore(directory);
+  runs = new DeployRunStore(directory);
   tokens = new RunTokenStore();
   runDeployContainer.mockReset();
 
@@ -54,6 +57,7 @@ beforeEach(async () => {
     socketPath: join(directory, "run", "deployer.sock"),
     runnerImage: "deployer-runner-base:dev",
     obsolete,
+    runs,
   });
 });
 
@@ -177,6 +181,13 @@ describe("redeploy", () => {
     expect(result.logs).toContain(`source ${source}`);
     expect(result.logs).toContain("redeploy succeeded");
     expect(tokens.size).toBe(0);
+    await expect(runs.get(result.runId)).resolves.toMatchObject({
+      runId: result.runId,
+      kind: "redeploy",
+      status: "success",
+      commit: result.commit,
+      logs: result.logs,
+    });
   });
 
   it("defaults the redeploy commit message from the stored package.json", async () => {
@@ -229,6 +240,12 @@ describe("redeploy", () => {
     await expect(obsolete.read()).resolves.toEqual(["previous"]);
     expect(obsolete.pending(failed.runId)).toBeUndefined();
     expect(tokens.size).toBe(0);
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({
+      kind: "redeploy",
+      status: "failed",
+      commit: failed.commit,
+      logs: failed.logs,
+    });
 
     runDeployContainer.mockImplementationOnce(async (_docker, options) => {
       obsolete.setPending(options.runId, ["timed-out-mark"]);
@@ -240,6 +257,10 @@ describe("redeploy", () => {
     await expect(obsolete.read()).resolves.toEqual(["previous"]);
     expect(obsolete.pending(timedOut.runId)).toBeUndefined();
     expect(tokens.size).toBe(0);
+    const storedTimeout = await runs.get(timedOut.runId);
+    expect(storedTimeout.status).toBe("failed");
+    expect(storedTimeout.logs).toContain("timed out");
+    expect(storedTimeout.logs).toBe(timedOut.logs);
   });
 
   it("rejects redeploy with no history without creating a commit or running", async () => {
@@ -249,6 +270,7 @@ describe("redeploy", () => {
     await expect(repository.headCommit()).resolves.toBeNull();
     expect(runDeployContainer).not.toHaveBeenCalled();
     expect(tokens.size).toBe(0);
+    await expect(runs.list()).resolves.toEqual([]);
   });
 
   it("serializes apply and redeploy on the same queue", async () => {
@@ -286,6 +308,102 @@ describe("redeploy", () => {
     expect(applyResult.status).toBe("success");
     expect(redeployResult.status).toBe("success");
     expect(redeployResult.commit).not.toBe(applyResult.commit);
+  });
+});
+
+describe("deploy run persistence", () => {
+  it("records a successful apply and keeps the returned logs identical", async () => {
+    runDeployContainer.mockImplementation(async (_docker, options) => {
+      options.onOutput?.("package output\n");
+      return { exitCode: 0, timedOut: false };
+    });
+
+    const result = await apply.apply({ tar: makePackage() });
+    expect(result.status).toBe("success");
+    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.logs).toContain("package output\n");
+
+    const stored = await runs.get(result.runId);
+    expect(stored).toMatchObject({
+      runId: result.runId,
+      kind: "apply",
+      status: "success",
+      commit: result.commit,
+      logs: result.logs,
+    });
+    expect(stored.finishedAt).not.toBeNull();
+
+    const listed = await runs.list();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      runId: result.runId,
+      kind: "apply",
+      status: "success",
+      commit: result.commit,
+    });
+  });
+
+  it("records failed and timed-out apply runs with their complete logs", async () => {
+    runDeployContainer.mockResolvedValueOnce({ exitCode: 1, timedOut: false });
+    const failed = await apply.apply({ tar: makePackage() });
+    expect(failed.status).toBe("failed");
+    expect(failed.logs).toContain("exited with code 1");
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({
+      kind: "apply",
+      status: "failed",
+      commit: failed.commit,
+      logs: failed.logs,
+    });
+
+    runDeployContainer.mockResolvedValueOnce({ exitCode: null, timedOut: true });
+    const timedOut = await apply.apply({ tar: makePackage() });
+    expect(timedOut.status).toBe("failed");
+    expect(timedOut.logs).toContain("timed out");
+    const stored = await runs.get(timedOut.runId);
+    expect(stored.status).toBe("failed");
+    expect(stored.logs).toBe(timedOut.logs);
+  });
+
+  it("exposes incremental logs and running status while the container executes", async () => {
+    let streamedRunId: string | null = null;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    runDeployContainer.mockImplementation(async (_docker, options) => {
+      streamedRunId = options.runId;
+      options.onOutput?.("streamed line 1\n");
+      await gate;
+      options.onOutput?.("streamed line 2\n");
+      return { exitCode: 0, timedOut: false };
+    });
+
+    const pending = apply.apply({ tar: makePackage(), message: "streaming" });
+    await vi.waitFor(() => {
+      expect(streamedRunId).not.toBeNull();
+    });
+    const runId = streamedRunId as unknown as string;
+
+    await vi.waitFor(async () => {
+      const running = await runs.get(runId);
+      expect(running.status).toBe("running");
+      expect(running.finishedAt).toBeNull();
+      expect(running.logs).toContain("apply started");
+      expect(running.logs).toContain("streamed line 1");
+    });
+
+    const activeSummary = (await runs.list()).find((run) => run.runId === runId);
+    expect(activeSummary).toMatchObject({ status: "running", finishedAt: null });
+
+    release?.();
+    const result = await pending;
+    expect(result.status).toBe("success");
+    const finished = await runs.get(result.runId);
+    expect(finished.status).toBe("success");
+    expect(finished.finishedAt).not.toBeNull();
+    expect(finished.logs).toBe(result.logs);
+    expect(finished.logs).toContain("streamed line 2");
   });
 });
 

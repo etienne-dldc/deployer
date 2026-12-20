@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell.tsx";
+import { DeploysPage } from "./pages/DeploysPage.tsx";
 import { NotFoundPage } from "./pages/NotFoundPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { SecretsPage } from "./pages/SecretsPage.tsx";
@@ -16,6 +17,12 @@ const overviewRoute = createRoute({
   component: OverviewPage,
 });
 
+const deploysRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/deploys",
+  component: DeploysPage,
+});
+
 const servicesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/services",
@@ -28,7 +35,7 @@ const secretsRoute = createRoute({
   component: SecretsPage,
 });
 
-const routeTree = rootRoute.addChildren([overviewRoute, servicesRoute, secretsRoute]);
+const routeTree = rootRoute.addChildren([overviewRoute, deploysRoute, servicesRoute, secretsRoute]);
 
 export const router = createRouter({
   routeTree,

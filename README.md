@@ -98,7 +98,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints (`POST /api/graph` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update; a missing or invalid file means no auth |
@@ -120,8 +120,16 @@ browser client carries no bearer token and does not store secrets or tokens in
 local storage or cookies. The Overview page has a **Redeploy last package**
 button that confirms first, shows a pending state while the controller re-runs
 the last stored package, reports the run id/commit/status, and refreshes the
-services and secrets views when it finishes; a `status: "failed"` result is
-shown as an error.
+services, secrets, and deploy history views when it finishes; a `status:
+"failed"` result is shown as an error.
+
+The **Deploys** page lists persisted apply and redeploy runs newest first with
+status, kind, short commit, and start/finish times. Selecting a run opens its
+full log in a scrollable viewer; while any run is active, the list and selected
+detail poll every few seconds so status and logs update live, then stop polling
+once idle. The page includes loading, empty, error, and retry states. Deploy
+logs are stored under `DEPLOYER_DATA_DIR/runs` and may contain sensitive
+deployment output, so treat access to the page and API accordingly.
 
 ```sh
 # terminal 1: controller on http://127.0.0.1:8787
@@ -156,8 +164,8 @@ server {
   index index.html;
 
   # Terminate TLS and add your authenticating proxy / forward-auth here.
-  # This route can remove services and read or change secrets, including
-  # plaintext backups.
+  # This route can remove services, read deploy logs, and read or change
+  # secrets, including plaintext backups.
   location = /api/graph {
     proxy_pass http://127.0.0.1:8787;
     proxy_set_header Host $host;
@@ -189,14 +197,17 @@ curl -fsS -X POST http://127.0.0.1:8787/api/graph \
 
 The response is the raw JSON result (`secrets.backup` returns the canonical
 pretty-printed backup text as a JSON string). Validation/client errors
-(including a redeploy with no deploy history) are `400 {"error":"…"}`, unknown
-services/secrets are `404 {"error":"…"}`, and unexpected failures are
-`500 {"error":"internal server error"}`. Responses keep `cache-control: no-store`.
+(including a redeploy with no deploy history or an invalid run id) are
+`400 {"error":"…"}`, unknown services/secrets/runs are `404 {"error":"…"}`, and
+unexpected failures are `500 {"error":"internal server error"}`. Responses keep
+`cache-control: no-store`.
 
 | Path | Behavior |
 | --- | --- |
 | `services.list` | Sorted `{ name, image, replicas, toDelete }[]`, same as `GET /api/services`. |
 | `services.remove(name)` | Explicit removal and obsolete-mark cleanup, same as `DELETE /api/services/:name`. |
+| `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt }[]` summaries, newest first. Active runs report `status: "running"` and `finishedAt: null`. |
+| `deploys.get(runId)` | One run's summary plus its complete `logs` text. Unknown run ids return `404`; malformed run ids return `400`. |
 | `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
 | `secrets.setValue(group, name, value)` / `deleteValue` / `generateValue` | Same behavior as the matching REST secret routes. |
@@ -209,9 +220,10 @@ controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
 `/api/secrets`, it does not check the bearer token because it is meant to run
 behind an authenticating reverse proxy. Do not expose it directly to the
 internet: it can trigger a redeploy of the last stored package (which may roll
-or update live services), delete services and view/change secrets, and
-`secrets.backup` returns plaintext secret values. The existing REST endpoints
-keep requiring
+or update live services), delete services, read persisted deploy logs (which
+may contain deployment output or sensitive information and are stored under
+`DEPLOYER_DATA_DIR/runs`), and view/change secrets, and `secrets.backup`
+returns plaintext secret values. The existing REST endpoints keep requiring
 `Authorization: Bearer $DEPLOYER_TOKEN` and are unchanged. Keep the controller
 on loopback/host-only access and let the proxy enforce authentication for both
 the static app and `/api/graph`; continue to restrict the other `/api/*` routes
@@ -249,7 +261,8 @@ The controller then:
 3. runs the runner image once with the package mounted read-only at `/deploy`:
    no network, no Docker socket, read-only root, `--cap-drop ALL`, non-root,
    512 MB, 1 CPU, 120 s;
-4. revokes the per-run token and returns the log.
+4. revokes the per-run token, persists the final run record and log under
+   `$DEPLOYER_DATA_DIR/runs/`, and returns the log.
 
 `/api/apply` builds nothing and installs nothing, so it does not need the
 registry. Keep it private: bind it to `127.0.0.1` and let CI reach it over SSH
@@ -270,9 +283,10 @@ re-applies the last stored package at the deploy repository's `HEAD`:
    `package.json`, or `redeploy <short source sha>` when it is absent);
 3. it extracts that tree and runs the isolated runner container exactly like an
    apply, with `ctx.run.commit` set to the new commit;
-4. it returns the same `{ runId, commit, status, logs }` JSON as `/api/apply`,
-   committing the staged obsolete set only on success and discarding it on
-   failure or timeout. A failed run still keeps its history commit.
+4. it persists the run history and returns the same `{ runId, commit, status,
+   logs }` JSON as `/api/apply`, committing the staged obsolete set only on
+   success and discarding it on failure or timeout. A failed run still keeps
+   its history commit.
 
 Redeploy shares the controller's serialized apply queue, so a redeploy and an
 apply cannot overlap, and the package itself resolves secrets, networks and
@@ -283,6 +297,33 @@ forms: `deploy <message>` reads the package from stdin and posts it to
 `/api/apply`, while `redeploy <message>` sends no stdin and posts to
 `/api/redeploy`. Bootstrap installs it at `/usr/local/bin/deployer-apply`;
 existing hosts with a custom script must add the `redeploy` branch.
+
+### Deploy run history
+
+Every apply and redeploy that gets past package/history validation is persisted
+under `$DEPLOYER_DATA_DIR/runs/<runId>/` (`0700` directory, `0600` files):
+
+```
+runs/<runId>/
+  meta.json   { runId, kind, status, commit, startedAt, finishedAt }
+  logs.txt    append-only complete run log
+```
+
+`kind` is `apply` or `redeploy`; `status` is `running`, `success`, or `failed`;
+`startedAt`/`finishedAt` are ISO timestamps and `finishedAt` is `null` while
+running. Log chunks are appended in the exact order returned to the caller, and
+the log is flushed to disk before `meta.json` is atomically replaced with the
+final status. Run ids must be canonical UUIDs, which prevents path traversal;
+unknown ids raise a typed not-found error. Invalid packages rejected before a
+run starts and no-history redeploys do not create run records.
+
+On startup the controller marks any still-`running` records from a previous
+process as `failed`, preserves their existing logs, and appends an interruption
+line. The same stale-record repair happens when a running record is read outside
+an active process. Existing run directories are never deleted or rewritten
+except for their status metadata, and the controller does not prune old runs.
+Logs may contain deployment output or sensitive values; protect the data
+directory and `/api/graph` accordingly.
 
 ## Services
 
@@ -667,8 +708,9 @@ pnpm web:docker:build # ghcr.io/etienne-dldc/deployer-web:dev
 ```
 
 The web image serves the built static SPA on port 80 with `index.html` SPA
-fallback (so `/services` and `/secrets` deep links work), immutable caching for
-hashed `/assets`, and `no-cache` for `index.html`. It contains no authentication
+fallback (so `/deploys`, `/services`, and `/secrets` deep links work),
+immutable caching for hashed `/assets`, and `no-cache` for `index.html`. It
+contains no authentication
 and no API proxy: put your authenticating reverse proxy in front of it and route
 same-origin `POST /api/graph` to the controller (see
 [Management web app](#management-web-app)). The controller stays bound to

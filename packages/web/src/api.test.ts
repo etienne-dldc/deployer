@@ -81,6 +81,46 @@ describe("execute", () => {
     });
   });
 
+  it("posts deploy list and run log envelopes", async () => {
+    const summaries = [
+      {
+        runId: "550e8400-e29b-41d4-a716-446655440000",
+        kind: "redeploy",
+        status: "running",
+        commit: "abcdef123456",
+        startedAt: "2026-01-02T10:00:00.000Z",
+        finishedAt: null,
+      },
+    ] as const;
+    const listMock = mockFetch(() => jsonResponse(summaries));
+
+    await expect(
+      execute(graph.PublicGraph.deploys.list(), { fetchImpl: listMock.fetchImpl }),
+    ).resolves.toEqual(summaries);
+    expect(JSON.parse(listMock.requests[0]?.init?.body as string)).toEqual({
+      path: ["PublicGraph", "deploys", "list"],
+      args: [],
+    });
+
+    const run = {
+      ...summaries[0],
+      status: "success",
+      finishedAt: "2026-01-02T10:00:05.000Z",
+      logs: "deploy output\n",
+    } as const;
+    const getMock = mockFetch(() => jsonResponse(run));
+
+    await expect(
+      execute(graph.PublicGraph.deploys.get(summaries[0].runId), {
+        fetchImpl: getMock.fetchImpl,
+      }),
+    ).resolves.toEqual(run);
+    expect(JSON.parse(getMock.requests[0]?.init?.body as string)).toEqual({
+      path: ["PublicGraph", "deploys", "get"],
+      args: [summaries[0].runId],
+    });
+  });
+
   it("normalizes JSON error responses into ApiError", async () => {
     const { fetchImpl } = mockFetch(() =>
       jsonResponse({ error: 'service "ghost" not found' }, 404),

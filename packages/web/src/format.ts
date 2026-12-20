@@ -1,5 +1,7 @@
 import type {
   PublicDeployResult,
+  PublicDeployRunKind,
+  PublicDeployRunStatus,
   PublicSecretGroup,
   PublicSecretStatus,
   PublicSecretVariable,
@@ -26,6 +28,35 @@ export function pluralize(count: number, singular: string, plural = `${singular}
 export function describeRedeployResult(result: PublicDeployResult): string {
   const commit = result.commit === null ? "no commit" : `commit ${result.commit.slice(0, 7)}`;
   return `Redeploy ${result.status === "success" ? "succeeded" : "failed"} — ${commit} (run ${result.runId}).`;
+}
+
+export function shortCommit(commit: string | null): string {
+  return commit === null ? "—" : commit.slice(0, 7);
+}
+
+export function deployRunKindLabel(kind: PublicDeployRunKind): string {
+  return kind === "apply" ? "Apply" : "Redeploy";
+}
+
+export function deployRunStatusLabel(status: PublicDeployRunStatus): string {
+  switch (status) {
+    case "running":
+      return "Running";
+    case "success":
+      return "Success";
+    case "failed":
+      return "Failed";
+  }
+}
+
+export function formatRunTimestamp(value: string | null): string {
+  if (value === null) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(date);
 }
 
 export function secretStatusLabel(status: PublicSecretStatus): string {

@@ -2,14 +2,18 @@ import type { PublicSecretsView, PublicServiceSummary } from "@dldc/deployer-api
 import { describe, expect, it } from "vitest";
 import {
   backupFileName,
+  deployRunKindLabel,
+  deployRunStatusLabel,
   describeRedeployResult,
   expectedValueHint,
   filterSecrets,
   filterServices,
+  formatRunTimestamp,
   matchesQuery,
   pluralize,
   secretStatusLabel,
   secretTypeLabel,
+  shortCommit,
   summarizeSecrets,
 } from "./format.ts";
 
@@ -147,5 +151,21 @@ describe("format helpers", () => {
         logs: "boom\n",
       }),
     ).toBe("Redeploy failed — no commit (run run-2).");
+  });
+
+  it("formats deploy run metadata, statuses and timestamps", () => {
+    expect(shortCommit(null)).toBe("—");
+    expect(shortCommit("abcdef1234567890")).toBe("abcdef1");
+    expect(deployRunKindLabel("apply")).toBe("Apply");
+    expect(deployRunKindLabel("redeploy")).toBe("Redeploy");
+    expect(deployRunStatusLabel("running")).toBe("Running");
+    expect(deployRunStatusLabel("success")).toBe("Success");
+    expect(deployRunStatusLabel("failed")).toBe("Failed");
+    expect(formatRunTimestamp(null)).toBe("—");
+    expect(formatRunTimestamp("not-a-date")).toBe("not-a-date");
+    const formatted = formatRunTimestamp("2026-01-02T03:04:05.000Z");
+    expect(formatted).not.toBe("—");
+    expect(formatted).not.toMatch(/Invalid/);
+    expect(formatted).toContain("2026");
   });
 });

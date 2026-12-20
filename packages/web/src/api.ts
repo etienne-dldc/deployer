@@ -110,6 +110,8 @@ export function describeError(error: unknown): string {
 export const queryKeys = {
   services: ["services"] as const,
   secrets: ["secrets"] as const,
+  deploys: ["deploys"] as const,
+  deployRun: (runId: string) => ["deploys", runId] as const,
 };
 
 export const servicesListQueryOptions = queryOptions({
@@ -121,5 +123,17 @@ export const secretsViewQueryOptions = queryOptions({
   queryKey: queryKeys.secrets,
   queryFn: ({ signal }) => execute(graph.PublicGraph.secrets.view(), { signal }),
 });
+
+export const deploysListQueryOptions = queryOptions({
+  queryKey: queryKeys.deploys,
+  queryFn: ({ signal }) => execute(graph.PublicGraph.deploys.list(), { signal }),
+});
+
+export function deployRunQueryOptions(runId: string) {
+  return queryOptions({
+    queryKey: queryKeys.deployRun(runId),
+    queryFn: ({ signal }) => execute(graph.PublicGraph.deploys.get(runId), { signal }),
+  });
+}
 
 export const publicGraph = graph.PublicGraph;

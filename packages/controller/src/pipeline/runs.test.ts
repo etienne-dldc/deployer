@@ -1,0 +1,227 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  DeployRunNotFoundError,
+  DeployRunStore,
+  InvalidDeployRunIdError,
+  RUN_LOG_FILENAME,
+  RUN_META_FILENAME,
+  RUNS_DIRNAME,
+} from "./runs.ts";
+
+let directory: string;
+let runs: DeployRunStore;
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), "deployer-runs-"));
+  runs = new DeployRunStore(directory);
+});
+
+afterEach(async () => {
+  await rm(directory, { recursive: true, force: true });
+});
+
+async function writeRawRun(
+  runId: string,
+  meta: Record<string, unknown>,
+  logs: string,
+): Promise<void> {
+  const runDir = join(directory, RUNS_DIRNAME, runId);
+  await mkdir(runDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(runDir, RUN_META_FILENAME), `${JSON.stringify(meta, null, 2)}\n`);
+  await writeFile(join(runDir, RUN_LOG_FILENAME), logs);
+}
+
+describe("DeployRunStore", () => {
+  it("persists a running run, appends logs incrementally and flushes before finishing", async () => {
+    const runId = randomUUID();
+    const writer = await runs.start({ runId, kind: "apply" });
+
+    const running = await runs.get(runId);
+    expect(running).toMatchObject({
+      runId,
+      kind: "apply",
+      status: "running",
+      commit: null,
+      finishedAt: null,
+    });
+    expect(Number.isNaN(Date.parse(running.startedAt))).toBe(false);
+
+    writer.append("line 1\n");
+    await writer.flush();
+
+    const observer = new DeployRunStore(directory);
+    await expect(observer.get(runId)).resolves.toMatchObject({
+      status: "running",
+      logs: "line 1\n",
+    });
+    await expect(observer.list()).resolves.toMatchObject([{ runId, status: "running" }]);
+
+    const commit = "abcdef1234567890abcdef1234567890abcdef12";
+    await writer.setCommit(commit);
+    await expect(runs.get(runId)).resolves.toMatchObject({
+      status: "running",
+      commit,
+      logs: "line 1\n",
+    });
+
+    writer.append("line 2\n");
+    writer.append("line 3\n");
+    const finished = await writer.finish({ status: "success" });
+    expect(finished).toMatchObject({
+      runId,
+      kind: "apply",
+      status: "success",
+      commit,
+    });
+    expect(finished.finishedAt).not.toBeNull();
+    expect(Number.isNaN(Date.parse(finished.finishedAt ?? ""))).toBe(false);
+
+    const stored = await runs.get(runId);
+    expect(stored.status).toBe("success");
+    expect(stored.logs).toBe("line 1\nline 2\nline 3\n");
+    expect(stored.finishedAt).toBe(finished.finishedAt);
+
+    const listed = await runs.list();
+    expect(listed).toEqual([
+      {
+        runId,
+        kind: "apply",
+        status: "success",
+        commit,
+        startedAt: running.startedAt,
+        finishedAt: finished.finishedAt,
+      },
+    ]);
+    expect(listed[0]).not.toHaveProperty("logs");
+  });
+
+  it("lists summaries newest first and keeps failed runs", async () => {
+    const older = randomUUID();
+    const newer = randomUUID();
+
+    const first = await runs.start({
+      runId: older,
+      kind: "apply",
+      startedAt: "2026-01-01T00:00:00.000Z",
+    });
+    first.append("first run\n");
+    await first.finish({ status: "failed", commit: null });
+
+    const second = await runs.start({
+      runId: newer,
+      kind: "redeploy",
+      startedAt: "2026-01-02T00:00:00.000Z",
+    });
+    await second.setCommit("fedcba9876543210");
+    second.append("second run\n");
+    await second.finish({ status: "success" });
+
+    const listed = await runs.list();
+    expect(listed.map((run) => run.runId)).toEqual([newer, older]);
+    expect(listed[0]).toMatchObject({
+      runId: newer,
+      kind: "redeploy",
+      status: "success",
+      commit: "fedcba9876543210",
+    });
+    expect(listed[1]).toMatchObject({
+      runId: older,
+      kind: "apply",
+      status: "failed",
+      commit: null,
+    });
+    await expect(runs.get(older)).resolves.toMatchObject({ logs: "first run\n" });
+  });
+
+  it("rejects invalid run ids without touching paths and reports unknown runs", async () => {
+    const invalidIds = [
+      "",
+      "..",
+      "../escape",
+      ".hidden",
+      "a/b",
+      "not-a-uuid",
+      "550e8400-e29b-41d4-a716-44665544000g",
+    ];
+    for (const runId of invalidIds) {
+      await expect(runs.get(runId)).rejects.toBeInstanceOf(InvalidDeployRunIdError);
+    }
+    await expect(runs.start({ runId: "../escape", kind: "apply" })).rejects.toBeInstanceOf(
+      InvalidDeployRunIdError,
+    );
+    await expect(runs.list()).resolves.toEqual([]);
+
+    const unknown = randomUUID();
+    await expect(runs.get(unknown)).rejects.toBeInstanceOf(DeployRunNotFoundError);
+    await expect(runs.get(unknown)).rejects.toThrow(`deploy run "${unknown}" not found`);
+  });
+
+  it("marks stale running records failed on read and during startup recovery", async () => {
+    const staleId = randomUUID();
+    const finishedId = randomUUID();
+    await writeRawRun(
+      staleId,
+      {
+        runId: staleId,
+        kind: "apply",
+        status: "running",
+        commit: "abc123",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: null,
+      },
+      "partial output\n",
+    );
+    await writeRawRun(
+      finishedId,
+      {
+        runId: finishedId,
+        kind: "redeploy",
+        status: "success",
+        commit: "def456",
+        startedAt: "2026-01-02T00:00:00.000Z",
+        finishedAt: "2026-01-02T00:00:05.000Z",
+      },
+      "already done\n",
+    );
+
+    const repaired = await runs.get(staleId);
+    expect(repaired.status).toBe("failed");
+    expect(repaired.commit).toBe("abc123");
+    expect(repaired.finishedAt).not.toBeNull();
+    expect(repaired.logs).toContain("partial output\n");
+    expect(repaired.logs).toContain("interrupted by controller restart");
+
+    const persisted = JSON.parse(
+      await readFile(join(directory, RUNS_DIRNAME, staleId, RUN_META_FILENAME), "utf8"),
+    ) as { status: string; finishedAt: string | null };
+    expect(persisted.status).toBe("failed");
+    expect(persisted.finishedAt).toBe(repaired.finishedAt);
+
+    const untouched = await runs.get(finishedId);
+    expect(untouched.status).toBe("success");
+    expect(untouched.logs).toBe("already done\n");
+
+    const staleAtStartup = randomUUID();
+    await writeRawRun(
+      staleAtStartup,
+      {
+        runId: staleAtStartup,
+        kind: "redeploy",
+        status: "running",
+        commit: null,
+        startedAt: "2026-01-03T00:00:00.000Z",
+        finishedAt: null,
+      },
+      "before restart\n",
+    );
+
+    await expect(runs.recoverInterrupted()).resolves.toBe(1);
+    await expect(runs.get(staleAtStartup)).resolves.toMatchObject({ status: "failed" });
+    const listed = await runs.list();
+    expect(listed.every((run) => run.status !== "running")).toBe(true);
+  });
+});

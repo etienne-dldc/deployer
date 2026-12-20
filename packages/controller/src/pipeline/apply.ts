@@ -8,6 +8,7 @@ import type { RunTokenStore } from "../internal/tokens.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { DeployRepository } from "./repo.ts";
 import { DEFAULT_RUN_TIMEOUT_MS, runDeployContainer } from "./run.ts";
+import { DeployRunStore } from "./runs.ts";
 
 export interface ApplyRequest {
   /** Gzipped npm package tarball. */
@@ -52,6 +53,8 @@ export interface ApplyServiceOptions {
   runTimeoutMs?: number;
   /** Shared obsolete set store; defaults to one rooted at `rootDir`. */
   obsolete?: ObsoleteStore;
+  /** Shared deploy run history store; defaults to one rooted at `rootDir`. */
+  runs?: DeployRunStore;
 }
 
 /**
@@ -73,6 +76,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
   const queue = new SerialQueue();
   const workRoot = join(options.rootDir, "run", "work");
   const obsolete = options.obsolete ?? new ObsoleteStore(options.rootDir);
+  const runs = options.runs ?? new DeployRunStore(options.rootDir);
 
   return {
     apply(request) {
@@ -83,48 +87,62 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     },
   };
 
+  async function beginRun(kind: "apply" | "redeploy", runId: string) {
+    const logs: string[] = [];
+    const writer = await runs.start({ runId, kind });
+    const append = (text: string) => {
+      logs.push(text);
+      writer.append(text);
+    };
+    const log = (level: LogLevel, message: string) => {
+      append(`[${level}] ${message}\n`);
+    };
+    return { logs, append, log, writer };
+  }
+
   async function applyOnce(request: ApplyRequest): Promise<ApplyResult> {
     // InvalidPackageError propagates to the HTTP layer as a 400.
     const pkg = readDeployPackage(request.tar);
 
     const runId = randomUUID();
-    const logs: string[] = [];
-    const append = (text: string) => logs.push(text);
-    const log = (level: LogLevel, message: string) => {
-      logs.push(`[${level}] ${message}\n`);
-    };
-
+    const { logs, append, log, writer } = await beginRun("apply", runId);
     const workDir = join(workRoot, runId);
     const packageDir = join(workDir, "deploy");
     let commit: string | null = null;
 
     try {
-      log("info", `apply started (${runId})`);
-      log("info", `package ${describePackage(pkg)}`);
+      let status: ApplyStatus = "failed";
+      try {
+        log("info", `apply started (${runId})`);
+        log("info", `package ${describePackage(pkg)}`);
 
-      commit = await options.repository.commitWorktree(
-        (directory) => extractDeployPackage(pkg, directory),
-        commitMessage(
-          request.message,
-          `${pkg.manifest.name}@${pkg.manifest.version} (${runId.slice(0, 8)})`,
-        ),
-      );
-      log("info", `committed ${commit}`);
+        commit = await options.repository.commitWorktree(
+          (directory) => extractDeployPackage(pkg, directory),
+          commitMessage(
+            request.message,
+            `${pkg.manifest.name}@${pkg.manifest.version} (${runId.slice(0, 8)})`,
+          ),
+        );
+        await writer.setCommit(commit);
+        log("info", `committed ${commit}`);
 
-      await extractDeployPackage(pkg, packageDir);
-      return await runPackage({
-        runId,
-        commit,
-        packageDir,
-        workDir,
-        logs,
-        append,
-        log,
-        kind: "apply",
-      });
-    } catch (error) {
-      log("error", errorMessage(error));
-      return { runId, commit, status: "failed", logs: logs.join("") };
+        await extractDeployPackage(pkg, packageDir);
+        await runPackage({
+          runId,
+          commit,
+          packageDir,
+          workDir,
+          append,
+          log,
+          kind: "apply",
+        });
+        status = "success";
+      } catch (error) {
+        log("error", errorMessage(error));
+      }
+
+      await writer.finish({ status, commit });
+      return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
@@ -138,42 +156,43 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     }
 
     const runId = randomUUID();
-    const logs: string[] = [];
-    const append = (text: string) => logs.push(text);
-    const log = (level: LogLevel, message: string) => {
-      logs.push(`[${level}] ${message}\n`);
-    };
-
+    const { logs, append, log, writer } = await beginRun("redeploy", runId);
     const workDir = join(workRoot, runId);
     const packageDir = join(workDir, "deploy");
     let commit: string | null = null;
 
     try {
-      log("info", `redeploy started (${runId})`);
-      log("info", `source ${source}`);
+      let status: ApplyStatus = "failed";
+      try {
+        log("info", `redeploy started (${runId})`);
+        log("info", `source ${source}`);
 
-      commit = await options.repository.commitEmpty(
-        commitMessage(
-          request.message,
-          await storedPackageFallback(options.repository, source, runId),
-        ),
-      );
-      log("info", `committed ${commit}`);
+        commit = await options.repository.commitEmpty(
+          commitMessage(
+            request.message,
+            await storedPackageFallback(options.repository, source, runId),
+          ),
+        );
+        await writer.setCommit(commit);
+        log("info", `committed ${commit}`);
 
-      await options.repository.extract(commit, packageDir);
-      return await runPackage({
-        runId,
-        commit,
-        packageDir,
-        workDir,
-        logs,
-        append,
-        log,
-        kind: "redeploy",
-      });
-    } catch (error) {
-      log("error", errorMessage(error));
-      return { runId, commit, status: "failed", logs: logs.join("") };
+        await options.repository.extract(commit, packageDir);
+        await runPackage({
+          runId,
+          commit,
+          packageDir,
+          workDir,
+          append,
+          log,
+          kind: "redeploy",
+        });
+        status = "success";
+      } catch (error) {
+        log("error", errorMessage(error));
+      }
+
+      await writer.finish({ status, commit });
+      return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
@@ -185,12 +204,11 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     commit: string;
     packageDir: string;
     workDir: string;
-    logs: string[];
     append: (text: string) => void;
     log: (level: LogLevel, message: string) => void;
     kind: "apply" | "redeploy";
-  }): Promise<ApplyResult> {
-    const { runId, commit, packageDir, workDir, logs, append, log, kind } = input;
+  }): Promise<void> {
+    const { runId, commit, packageDir, workDir, append, log, kind } = input;
     const token = options.tokens.mint({ id: runId, commit, log });
     try {
       const result = await runDeployContainer(options.docker, {
@@ -219,7 +237,6 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     await obsolete.commitPending(runId);
 
     log("info", `${kind} succeeded`);
-    return { runId, commit, status: "success", logs: logs.join("") };
   }
 }
 

@@ -32,6 +32,7 @@ export function OverviewPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.services }),
       queryClient.invalidateQueries({ queryKey: queryKeys.secrets }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploys }),
     ]);
   }
 

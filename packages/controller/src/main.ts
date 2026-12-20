@@ -12,6 +12,7 @@ import { RunTokenStore } from "./internal/tokens.ts";
 import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
+import { DeployRunStore } from "./pipeline/runs.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
 import { createPublicGraphEngine } from "./public-graph.ts";
@@ -32,6 +33,7 @@ const obsolete = new ObsoleteStore(config.rootDir);
 const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
+const runs = new DeployRunStore(config.rootDir);
 const apply = createApplyService({
   docker,
   rootDir: config.rootDir,
@@ -41,9 +43,14 @@ const apply = createApplyService({
   runnerImage: config.runnerImage,
   runTimeoutMs: config.runTimeoutMs,
   obsolete,
+  runs,
 });
-const { engine: publicGraphEngine } = createPublicGraphEngine(services, secrets, obsolete, () =>
-  apply.redeploy(),
+const { engine: publicGraphEngine } = createPublicGraphEngine(
+  services,
+  secrets,
+  obsolete,
+  () => apply.redeploy(),
+  runs,
 );
 
 const internal = await createInternalServer({
@@ -54,6 +61,10 @@ const internal = await createInternalServer({
 
 const orphans = await removeOrphanRuns(docker).catch((error: unknown) => {
   console.error("could not clean up orphan run containers", error);
+  return 0;
+});
+const recoveredRuns = await runs.recoverInterrupted().catch((error: unknown) => {
+  console.error("could not recover interrupted deploy runs", error);
   return 0;
 });
 
@@ -72,6 +83,9 @@ server.listen(config.port, config.host, () => {
   console.log(`deployer internal socket at ${config.socketPath}`);
   console.log(
     `deploy repository at ${repository.directory}${orphans > 0 ? ` (removed ${String(orphans)} orphan runs)` : ""}`,
+  );
+  console.log(
+    `deploy runs at ${runs.directory}${recoveredRuns > 0 ? ` (marked ${String(recoveredRuns)} interrupted runs failed)` : ""}`,
   );
 });
 

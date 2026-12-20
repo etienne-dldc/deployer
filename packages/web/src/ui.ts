@@ -440,6 +440,36 @@ export const styles = stylex.create({
     alignItems: "center",
     gap: "var(--spacing-2)",
   },
+  deployDetail: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "var(--spacing-4)",
+  },
+  deployMetaGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11rem), 1fr))",
+    gap: "var(--spacing-3)",
+    margin: 0,
+  },
+  deployMetaItem: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "var(--spacing-1)",
+    minInlineSize: 0,
+  },
+  deployMetaValue: {
+    margin: 0,
+    fontSize: "var(--font-size-sm)",
+    fontVariantNumeric: "tabular-nums",
+    overflowWrap: "anywhere",
+  },
+  deployLogHeader: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "var(--spacing-2)",
+  },
   loadingState: {
     display: "flex",
     alignItems: "center",

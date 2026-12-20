@@ -13,6 +13,11 @@ import {
   type RedeployRequest,
 } from "./pipeline/apply.ts";
 import {
+  DeployRunNotFoundError,
+  DeployRunStore,
+  InvalidDeployRunIdError,
+} from "./pipeline/runs.ts";
+import {
   createPublicGraphEngine,
   listServiceSummaries,
   removeService,
@@ -69,8 +74,12 @@ export function createApp(
   let publicEngine = publicGraphEngine;
   const requirePublicGraphEngine = (): TEngine => {
     if (publicEngine === undefined) {
-      publicEngine = createPublicGraphEngine(requireServices(), secrets, obsolete, () =>
-        requireRedeploy()({}),
+      publicEngine = createPublicGraphEngine(
+        requireServices(),
+        secrets,
+        obsolete,
+        () => requireRedeploy()({}),
+        new DeployRunStore(config.rootDir),
       ).engine;
     }
     return publicEngine;
@@ -105,11 +114,16 @@ export function createApp(
       if (
         error instanceof SecretValidationError ||
         error instanceof NoDeployHistoryError ||
+        error instanceof InvalidDeployRunIdError ||
         GraphClientErreur.has(error)
       ) {
         return context.json({ error: errorMessage(error) }, 400);
       }
-      if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {
+      if (
+        error instanceof SecretNotFoundError ||
+        error instanceof ServiceNotFoundError ||
+        error instanceof DeployRunNotFoundError
+      ) {
         return context.json({ error: errorMessage(error) }, 404);
       }
       throw error;
@@ -256,10 +270,18 @@ export function createApp(
   app.notFound((context) => context.json({ error: "not found" }, 404));
 
   app.onError((error, context) => {
-    if (error instanceof SecretValidationError || error instanceof NoDeployHistoryError) {
+    if (
+      error instanceof SecretValidationError ||
+      error instanceof NoDeployHistoryError ||
+      error instanceof InvalidDeployRunIdError
+    ) {
       return context.json({ error: error.message }, 400);
     }
-    if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {
+    if (
+      error instanceof SecretNotFoundError ||
+      error instanceof ServiceNotFoundError ||
+      error instanceof DeployRunNotFoundError
+    ) {
       return context.json({ error: error.message }, 404);
     }
     console.error(error);

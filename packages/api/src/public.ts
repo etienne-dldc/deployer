@@ -29,6 +29,29 @@ export interface PublicDeployResult {
   logs: string;
 }
 
+export type PublicDeployRunKind = "apply" | "redeploy";
+
+export type PublicDeployRunStatus = "running" | "success" | "failed";
+
+export interface PublicDeployRunSummary {
+  runId: string;
+  kind: PublicDeployRunKind;
+  status: PublicDeployRunStatus;
+  commit: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface PublicDeployRun {
+  runId: string;
+  kind: PublicDeployRunKind;
+  status: PublicDeployRunStatus;
+  commit: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  logs: string;
+}
+
 export interface PublicSecretVariable {
   name: string;
   description?: string;
@@ -73,6 +96,12 @@ export interface PublicGraph {
     list: () => PublicServiceSummary[];
     /** Remove one service and drop it from the obsolete set. */
     remove: (name: string) => PublicServiceRemoveResult;
+  };
+  deploys: {
+    /** Persisted apply/redeploy run summaries, newest first. */
+    list: () => PublicDeployRunSummary[];
+    /** One persisted run summary and its full log output. */
+    get: (runId: string) => PublicDeployRun;
   };
   redeploy: {
     /** Re-apply the last stored package, same as `POST /api/redeploy`. */

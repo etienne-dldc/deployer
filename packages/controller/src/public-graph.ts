@@ -15,6 +15,7 @@ import {
   type TGraphOf,
   type TResolver,
 } from "@dldc/ts-api/server";
+import type { DeployRunStore } from "./pipeline/runs.ts";
 import { SecretValidationError } from "./secrets/errors.ts";
 import type { SecretsStore } from "./secrets/store.ts";
 import { compareText } from "./secrets/view.ts";
@@ -66,6 +67,7 @@ export function createPublicGraphEngine(
   secrets: SecretsStore,
   obsolete: ObsoleteStore,
   redeploy: PublicRedeployHandler,
+  runs: DeployRunStore,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource());
   const resolvers: TResolver[] = [
@@ -73,6 +75,8 @@ export function createPublicGraphEngine(
     fn(graph.PublicGraph.services.remove, (_context, [name]) =>
       removeService(services, obsolete, name),
     ),
+    fn(graph.PublicGraph.deploys.list, () => runs.list()),
+    fn(graph.PublicGraph.deploys.get, (_context, [runId]) => runs.get(runId)),
     fn(graph.PublicGraph.redeploy.last, () => redeploy()),
     fn(graph.PublicGraph.secrets.view, () => secrets.view()),
     fn(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>

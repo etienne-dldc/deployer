@@ -138,6 +138,29 @@ dialog.app-dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
+.services-table tbody tr.deploy-row-selected th,
+.services-table tbody tr.deploy-row-selected td {
+  background-color: var(--color-background-muted);
+}
+
+.deploy-log-viewer {
+  margin: 0;
+  padding: var(--spacing-3);
+  max-block-size: min(60vh, 38rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-border-emphasized);
+  border-radius: var(--radius-element);
+  background-color: var(--color-background-muted);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-code);
+  font-size: var(--text-code-size);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
 @container (width < 640px) {
   .services-table,
   .services-table thead,
@@ -223,7 +246,8 @@ dialog.app-dialog::backdrop {
 
   .services-table-wrapper,
   dialog.app-dialog,
-  .services-table tbody tr {
+  .services-table tbody tr,
+  .deploy-log-viewer {
     border-color: CanvasText;
   }
 }

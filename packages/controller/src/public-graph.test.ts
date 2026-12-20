@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import type { PublicDeployResult } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
 import type { Config } from "./config.ts";
 import { NoDeployHistoryError } from "./pipeline/apply.ts";
+import { DeployRunStore } from "./pipeline/runs.ts";
 import {
   createPublicGraphEngine,
   type PublicRedeployHandler,
@@ -81,6 +83,7 @@ async function startGraphServer(
   const config = configFor(directory);
   const secrets = new SecretsStore(join(directory, "secrets"));
   const obsolete = new ObsoleteStore(directory);
+  const runs = new DeployRunStore(directory);
   if (options.obsolete !== undefined) {
     await obsolete.replace(options.obsolete);
   }
@@ -94,7 +97,7 @@ async function startGraphServer(
   const fake = fakeServices(options.services);
   const provider = options.provider ?? fake.api;
   const redeploy = options.redeploy ?? successRedeploy;
-  const { engine } = createPublicGraphEngine(provider, secrets, obsolete, redeploy);
+  const { engine } = createPublicGraphEngine(provider, secrets, obsolete, redeploy, runs);
   const server = createServer(config, success, secrets, provider, obsolete, undefined, engine);
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
@@ -107,6 +110,7 @@ async function startGraphServer(
     fake,
     obsolete,
     secrets,
+    runs,
   };
 }
 
@@ -165,6 +169,83 @@ describe("POST /api/graph", () => {
     const missing = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["ghost"]);
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: 'service "ghost" not found' });
+  });
+
+  it("lists deploy runs newest first and returns full logs without auth", async () => {
+    const { baseUrl, runs } = await startGraphServer();
+    const olderId = randomUUID();
+    const newerId = randomUUID();
+
+    const older = await runs.start({
+      runId: olderId,
+      kind: "apply",
+      startedAt: "2026-01-01T10:00:00.000Z",
+    });
+    older.append("older line\n");
+    await older.finish({ status: "failed", commit: null });
+
+    const newer = await runs.start({
+      runId: newerId,
+      kind: "redeploy",
+      startedAt: "2026-01-02T10:00:00.000Z",
+    });
+    await newer.setCommit("abcdef1234567890");
+    newer.append("newer line 1\n");
+    newer.append("newer line 2\n");
+    await newer.finish({ status: "success" });
+
+    const listed = await graph(baseUrl, ["PublicGraph", "deploys", "list"]);
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get("cache-control")).toBe("no-store");
+    expect(listed.body).toEqual([
+      {
+        runId: newerId,
+        kind: "redeploy",
+        status: "success",
+        commit: "abcdef1234567890",
+        startedAt: "2026-01-02T10:00:00.000Z",
+        finishedAt: expect.any(String),
+      },
+      {
+        runId: olderId,
+        kind: "apply",
+        status: "failed",
+        commit: null,
+        startedAt: "2026-01-01T10:00:00.000Z",
+        finishedAt: expect.any(String),
+      },
+    ]);
+    expect(listed.body[0]).not.toHaveProperty("logs");
+
+    const detail = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [newerId]);
+    expect(detail.status).toBe(200);
+    expect(detail.headers.get("cache-control")).toBe("no-store");
+    expect(detail.body).toEqual({
+      runId: newerId,
+      kind: "redeploy",
+      status: "success",
+      commit: "abcdef1234567890",
+      startedAt: "2026-01-02T10:00:00.000Z",
+      finishedAt: listed.body[0].finishedAt,
+      logs: "newer line 1\nnewer line 2\n",
+    });
+
+    const olderDetail = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [olderId]);
+    expect(olderDetail.status).toBe(200);
+    expect(olderDetail.body).toMatchObject({ status: "failed", logs: "older line\n" });
+  });
+
+  it("maps unknown and invalid deploy run ids to 404 and 400", async () => {
+    const { baseUrl } = await startGraphServer();
+    const unknown = randomUUID();
+
+    const missing = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [unknown]);
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: `deploy run "${unknown}" not found` });
+
+    const traversal = await graph(baseUrl, ["PublicGraph", "deploys", "get"], ["../escape"]);
+    expect(traversal.status).toBe(400);
+    expect(traversal.body).toMatchObject({ error: expect.stringMatching(/invalid deploy run id/) });
   });
 
   it("redeploys the last stored package without auth and returns the run result", async () => {
