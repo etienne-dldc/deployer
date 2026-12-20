@@ -30,6 +30,10 @@ describe("bootstrap-server.sh", () => {
     expect(script).toContain("/usr/local/bin/deployer-secrets");
     expect(script).toContain("DEPLOYER_SECRETS_SCRIPT_URL");
     expect(script).toContain("install_secrets_cli");
+    expect(script).toContain('mkdir -p "$DATA_DIR" /src/data /etc/deployer /root/.docker');
+    expect(script).toContain('chmod 700 "$DATA_DIR" /root/.docker');
+    expect(script).toContain("-v /root/.docker:/root/.docker:ro");
+    expect(script).toContain("DEPLOYER_DOCKER_CONFIG=/root/.docker/config.json");
   });
 });
 

@@ -19,6 +19,7 @@ const baseConfig: Config = {
   rootDir: "/tmp/deployer-test",
   socketPath: "/tmp/deployer-test/run/deployer.sock",
   dockerSocket: "/var/run/docker.sock",
+  dockerConfigPath: "/root/.docker/config.json",
   runnerImage: "deployer-runner-base:dev",
   runTimeoutMs: 120_000,
 };

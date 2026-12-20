@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
+import { createDockerAuthStore } from "./docker/auth.ts";
 import { createDockerClient } from "./docker/client.ts";
 import { createImageManager } from "./docker/images.ts";
 import { createNetworkManager } from "./docker/networks.ts";
@@ -18,11 +19,13 @@ import { createServer } from "./server.ts";
 const config = loadConfig();
 
 const docker = createDockerClient(config.dockerSocket);
+const dockerAuth = createDockerAuthStore(config.dockerConfigPath);
 const services = createServiceManager(docker, config.rootDir, {
   runnerImage: config.runnerImage,
+  dockerAuth,
 });
 const networks = createNetworkManager(docker);
-const images = createImageManager(docker);
+const images = createImageManager(docker, { dockerAuth });
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
 const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);

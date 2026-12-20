@@ -1,8 +1,14 @@
 import type Docker from "dockerode";
+import type { DockerAuthStore } from "./auth.ts";
 
 export interface ImageManager {
   /** Pull the ref and return its immutable form (`repo@sha256:…`). */
   resolve(ref: string): Promise<string>;
+}
+
+export interface ImageManagerOptions {
+  /** Registry credentials forwarded to Docker when pulling images. */
+  dockerAuth?: DockerAuthStore;
 }
 
 interface ParsedReference {
@@ -18,11 +24,15 @@ type PullCallback = (error: unknown, stream: unknown) => void;
  * Deploy runs have no network, so the controller pulls on their behalf and
  * returns the digest-pinned reference the service spec should store.
  */
-export function createImageManager(docker: Docker): ImageManager {
+export function createImageManager(
+  docker: Docker,
+  options: ImageManagerOptions = {},
+): ImageManager {
   return {
     async resolve(ref) {
       const parsed = parseImageReference(ref);
-      const stream = await pullImage(docker, ref);
+      const auth = options.dockerAuth?.authForImage(ref);
+      const stream = await pullImage(docker, ref, auth);
       await consumePullStream(stream, ref);
 
       if (parsed.digest !== undefined) {
@@ -73,7 +83,11 @@ function splitRepositoryTag(name: string): { repo: string; tag?: string } {
   return { repo: name };
 }
 
-function pullImage(docker: Docker, ref: string): Promise<NodeJS.ReadableStream> {
+function pullImage(
+  docker: Docker,
+  ref: string,
+  auth: Docker.AuthConfig | undefined,
+): Promise<NodeJS.ReadableStream> {
   return new Promise<NodeJS.ReadableStream>((resolve, reject) => {
     let settled = false;
 
@@ -99,7 +113,9 @@ function pullImage(docker: Docker, ref: string): Promise<NodeJS.ReadableStream> 
     try {
       const pull = docker.pull.bind(docker) as (...args: unknown[]) => unknown;
       let returned: unknown;
-      if (docker.pull.length === 2) {
+      if (docker.pull.length >= 4 && auth !== undefined) {
+        returned = pull(ref, {}, callback, auth);
+      } else if (docker.pull.length === 2) {
         returned = pull(ref, callback);
       } else if (docker.pull.length >= 3) {
         returned = pull(ref, {}, callback);

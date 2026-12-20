@@ -16,6 +16,11 @@ export interface Config {
   /** Docker socket the controller connects to. */
   dockerSocket: string;
   /**
+   * Docker CLI config JSON whose `auths` registry credentials are forwarded to
+   * Swarm service create/update and image pulls.
+   */
+  dockerConfigPath: string;
+  /**
    * Image that runs deploy packages. It only needs Node and the harness; the
    * artifact is mounted read-only, so no per-deploy image is built.
    */
@@ -28,6 +33,7 @@ const DEFAULT_PORT = 8787;
 const DEFAULT_HOST = "0.0.0.0";
 const DEFAULT_ROOT_DIR = ".deployer";
 const DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock";
+const DEFAULT_DOCKER_CONFIG = "/root/.docker/config.json";
 const DEFAULT_RUNNER_IMAGE = "deployer-runner-base:dev";
 const DEFAULT_RUN_TIMEOUT_MS = 120_000;
 
@@ -46,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     rootDir,
     socketPath: absolutePath(env.DEPLOYER_SOCKET_PATH, join(rootDir, "run", "deployer.sock")),
     dockerSocket: env.DOCKER_SOCKET?.trim() || DEFAULT_DOCKER_SOCKET,
+    dockerConfigPath: env.DEPLOYER_DOCKER_CONFIG?.trim() || DEFAULT_DOCKER_CONFIG,
     runnerImage: env.DEPLOYER_RUNNER_IMAGE?.trim() || DEFAULT_RUNNER_IMAGE,
     runTimeoutMs: parsePositive(env.DEPLOYER_RUN_TIMEOUT_MS, DEFAULT_RUN_TIMEOUT_MS),
   };

@@ -43,6 +43,11 @@ Bootstraps Docker Swarm, secrets, the SSH deploy transport, the host secrets
 CLI, and the deployer controller on this Linux host. Re-running updates the
 controller in place.
 
+Registry credentials: run `docker login <registry>` as root on this host (or
+place config.json in /root/.docker). Bootstrap creates /root/.docker (0700)
+and mounts it read-only into the controller, which forwards matching auth when
+pulling images and creating/updating Swarm services.
+
 Options:
   --ssh-key <public-key>      SSH public key allowed to run deploy/redeploy
   --ssh-key-file <path>       Read the SSH public key from a file
@@ -163,10 +168,10 @@ ensure_swarm() {
 }
 
 ensure_paths() {
-  mkdir -p "$DATA_DIR" /src/data /etc/deployer
-  chmod 700 "$DATA_DIR"
+  mkdir -p "$DATA_DIR" /src/data /etc/deployer /root/.docker
+  chmod 700 "$DATA_DIR" /root/.docker
   chmod 755 /etc/deployer /src/data
-  log "Host paths ready: $DATA_DIR, /src/data, /etc/deployer"
+  log "Host paths ready: $DATA_DIR, /src/data, /etc/deployer, /root/.docker"
 }
 
 ensure_user() {
@@ -338,6 +343,7 @@ write_token() {
     printf 'PORT=8787\n'
     printf 'HOST=0.0.0.0\n'
     printf 'DOCKER_SOCKET=/var/run/docker.sock\n'
+    printf 'DEPLOYER_DOCKER_CONFIG=/root/.docker/config.json\n'
   } > "$tmp_env"
   chown root:root "$tmp_env"
   chmod 600 "$tmp_env"
@@ -448,6 +454,7 @@ start_controller() {
     -p 127.0.0.1:8787:8787 \
     --env-file "$CONTROLLER_ENV_FILE" \
     -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /root/.docker:/root/.docker:ro \
     -v "$DATA_DIR:$DATA_DIR" \
     "$CONTROLLER_IMAGE" >/dev/null
 

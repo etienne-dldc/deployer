@@ -5,6 +5,7 @@ import type { ServiceConfig, ServiceFile, ServiceState, ServiceVersion } from ".
 import { equal } from "../internal/equal.ts";
 import { ServiceFileStore } from "../service/files.ts";
 import { fromSwarm, toSwarm } from "../service/spec.ts";
+import type { DockerAuthStore } from "./auth.ts";
 import { execInService } from "./reload.ts";
 
 export const DEFAULT_CONVERGE_TIMEOUT_MS = 60_000;
@@ -33,6 +34,12 @@ export interface ServiceManagerOptions {
    * the host; the controller uses it to create missing bind mount directories.
    */
   runnerImage: string;
+  /**
+   * Registry credentials forwarded to Docker as `X-Registry-Auth` on Swarm
+   * service create/update. Without this, Swarm tasks cannot pull private
+   * images even when the host has a Docker config.
+   */
+  dockerAuth?: DockerAuthStore;
 }
 
 /**
@@ -152,9 +159,14 @@ export function createServiceManager(
 
     async create(name, config) {
       const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      const auth = options.dockerAuth?.authForImage(config.image);
       await ensureBindMountSources(config);
       await files.write(name, config.files, config.reload);
-      await docker.createService({ Name: name, ...spec });
+      if (auth === undefined) {
+        await docker.createService({ Name: name, ...spec });
+      } else {
+        await docker.createService(auth, { Name: name, ...spec });
+      }
       return { version: (await stateOf(name)).version };
     },
 
@@ -191,12 +203,24 @@ export function createServiceManager(
       }
 
       const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      const auth = options.dockerAuth?.authForImage(config.image);
       await ensureBindMountSources(config);
       await files.write(name, config.files, config.reload);
       try {
         // The update body is the full spec: Docker rejects a body without the
         // service name ("renaming services is not supported").
-        await docker.getService(name).update({ Name: name, ...spec, version });
+        const body = { Name: name, ...spec, version };
+        const service = docker.getService(name);
+        if (auth === undefined) {
+          await service.update(body);
+        } else {
+          // dockerode accepts auth as a separate first argument, although its
+          // type declarations only describe the single-options form.
+          const authAware = service as Docker.Service & {
+            update(auth: Docker.AuthConfig, options: unknown): Promise<unknown>;
+          };
+          await authAware.update(auth, body);
+        }
       } catch (error) {
         if (isVersionConflict(error)) {
           throw new ServiceVersionConflictError(name, version);

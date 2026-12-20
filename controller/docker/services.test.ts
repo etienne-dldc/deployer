@@ -29,8 +29,8 @@ interface FakeOptions {
   create?: () => unknown;
   listServices?: () => unknown[];
   tasks?: unknown[];
-  onCreate?: (options: unknown) => unknown;
-  onUpdate?: (options: unknown) => unknown;
+  onCreate?: (options: unknown, auth?: unknown) => unknown;
+  onUpdate?: (options: unknown, auth?: unknown) => unknown;
   onExec?: (containerId: string, options: unknown) => void;
   exec?: (containerId: string, options: unknown) => FakeExecResult;
   createContainer?: (options: unknown) => unknown;
@@ -50,14 +50,16 @@ function fakeDocker(options: FakeOptions = {}): Docker {
         if (options.inspect) return await options.inspect();
         return { Spec: defaultSpec, Version: { Index: 3 } };
       },
-      update: async (updateOptions: unknown) => {
-        await options.onUpdate?.(updateOptions);
+      update: async (...args: unknown[]) => {
+        const [auth, updateOptions] = args.length >= 2 ? [args[0], args[1]] : [undefined, args[0]];
+        await options.onUpdate?.(updateOptions, auth);
         return options.update ? await options.update() : {};
       },
       remove: async () => (options.remove ? await options.remove() : {}),
     }),
-    createService: async (createOptions: unknown) => {
-      await options.onCreate?.(createOptions);
+    createService: async (...args: unknown[]) => {
+      const [auth, createOptions] = args.length >= 2 ? [args[0], args[1]] : [undefined, args[0]];
+      await options.onCreate?.(createOptions, auth);
       return options.create ? await options.create() : {};
     },
     createContainer: async (createOptions: unknown) => {
@@ -528,6 +530,49 @@ describe("createServiceManager", () => {
     await expect(manager.update("web", config, 2)).rejects.toBeInstanceOf(
       ServiceVersionConflictError,
     );
+  });
+
+  it("forwards matching registry auth when creating and updating services", async () => {
+    const auth = { username: "user", password: "secret", serveraddress: "ghcr.io" };
+    const created: { body: unknown; auth: unknown }[] = [];
+    const updated: { body: unknown; auth: unknown }[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        onCreate: (body, createAuth) => {
+          created.push({ body, auth: createAuth });
+        },
+        onUpdate: (body, updateAuth) => {
+          updated.push({ body, auth: updateAuth });
+        },
+      }),
+      rootDir,
+      {
+        runnerImage: RUNNER_IMAGE,
+        dockerAuth: {
+          authForImage: (image) => (image.startsWith("ghcr.io/etienne-dldc/") ? auth : undefined),
+        },
+      },
+    );
+
+    const privateConfig: ServiceConfig = {
+      image: "ghcr.io/etienne-dldc/app:latest",
+      replicas: 1,
+    };
+    await manager.create("app", privateConfig);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.auth).toEqual(auth);
+    expect(created[0]?.body).toMatchObject({
+      Name: "app",
+      TaskTemplate: { ContainerSpec: { Image: privateConfig.image } },
+    });
+
+    await manager.update("app", privateConfig, 3);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.auth).toEqual(auth);
+    expect(updated[0]?.body).toMatchObject({ Name: "app", version: 3 });
+
+    await manager.create("public", { image: "nginx:latest", replicas: 1 });
+    expect(created[1]?.auth).toBeUndefined();
   });
 
   it("sends the service name in the update body", async () => {

@@ -94,6 +94,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
+| `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update; a missing or invalid file means no auth |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages and one-shot bind-mount directory helpers; must exist on the host |
 | `DEPLOYER_RUN_TIMEOUT_MS` | `120000` | Wall-clock cap for one deploy run |
 
@@ -210,6 +211,20 @@ running task without a Swarm service update, returning the live version.
 Changing any other field or target, or omitting `reload`, updates the service
 normally after writing the files. A stale `version` on a files-only update
 fails with a version-conflict error before anything is written.
+
+### Private registries
+
+Run `docker login <registry>` as root on the host (or place `config.json` at
+`/root/.docker/config.json`, overridden by `DEPLOYER_DOCKER_CONFIG`). The
+controller re-reads the file for each pull and service create/update and
+forwards matching `auths` entries to Docker as `X-Registry-Auth`, so Swarm
+tasks can pull private images without relying on the host's Docker config
+alone. Entries may use base64 `auth`, `username`/`password` or
+`identitytoken`; keys match with or without a scheme or trailing slash, and
+host/path keys such as `rg.fr-par.scw.cloud/namespace-dldc-prod` match images
+in that namespace. A missing or invalid config means no credentials, so public
+images keep working; credentials are never logged. Bootstrap mounts
+`/root/.docker` read-only into the controller.
 
 ### Deleting services
 
@@ -443,7 +458,8 @@ The script is idempotent and:
   manager alone;
 - creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` as the base for infra bind
   mounts (the controller also creates missing bind mount source directories
-  automatically), and `/etc/deployer`;
+  automatically), `/etc/deployer`, and `/root/.docker` (`0700`) for host
+  registry credentials;
 - creates the deploy user with a home directory and `/bin/bash`, installs
   `/usr/local/bin/deployer-apply.mjs` from `scripts/apply.mjs` plus the
   `/usr/local/bin/deployer-apply` wrapper pinned to the host Node.js binary, and
@@ -462,8 +478,8 @@ The script is idempotent and:
   writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller;
 - pulls the controller and runner-base images, replaces the
   `deployer-controller` container (`--restart unless-stopped`), mounting the
-  Docker socket and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
-  `127.0.0.1:8787:8787`, and waits for `/status`.
+  Docker socket, `/root/.docker` read-only, and `$DEPLOYER_DATA_DIR` at the same
+  absolute path, binding only `127.0.0.1:8787:8787`, and waits for `/status`.
 - on re-run, updates the apply script, secrets CLI and controller container in
   place without touching deploy history, secret values, or data under
   `$DEPLOYER_DATA_DIR`.
@@ -478,8 +494,10 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)).
 ### First deploy, missing secrets, redeploy
 
 1. Prerequisites the script cannot automate: point DNS records at the host, open
-   SSH and HTTP/HTTPS ports for Caddy, make the GHCR images pullable (or run
-   `docker login ghcr.io` as root if private), and configure GitHub Actions
+   SSH and HTTP/HTTPS ports for Caddy, run `docker login <registry>` as root on
+   the host for every private registry the deploy uses (bootstrap mounts
+   `/root/.docker` read-only into the controller, which forwards matching auth
+   to pulls and Swarm services), and configure GitHub Actions
    secrets/variables. For `infra`, these are `DEPLOY_HOST_DEV`,
    `DEPLOYER_SSH_KEY_DEV` (private key matching the public key given to
    bootstrap), `DEPLOY_HOST_PROD`, and `DEPLOYER_SSH_KEY_PROD`. Other deploy

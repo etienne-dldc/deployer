@@ -64,6 +64,34 @@ describe("createImageManager", () => {
     expect(fake.inspected).toEqual([ref]);
   });
 
+  it("forwards matching registry auth to docker.pull", async () => {
+    const auth = { username: "user", password: "secret", serveraddress: "ghcr.io" };
+    const calls: { ref: string; options: unknown; auth: unknown }[] = [];
+    const fake = fakeDocker({
+      pull: async (ref: string, options: unknown, _callback: unknown, pullAuth: unknown) => {
+        calls.push({ ref, options, auth: pullAuth });
+        return progressStream([{ status: "ok" }]);
+      },
+      inspect: inspectReturning(["ghcr.io/etienne-dldc/app@sha256:abc", "nginx@sha256:def"]),
+    });
+    const dockerAuth = {
+      authForImage: (image: string) => (image.startsWith("ghcr.io/") ? auth : undefined),
+    };
+    const manager = createImageManager(fake.docker, { dockerAuth });
+
+    await expect(manager.resolve("ghcr.io/etienne-dldc/app:latest")).resolves.toBe(
+      "ghcr.io/etienne-dldc/app@sha256:abc",
+    );
+    expect(calls).toEqual([{ ref: "ghcr.io/etienne-dldc/app:latest", options: {}, auth }]);
+
+    await expect(manager.resolve("nginx:latest")).resolves.toBe("nginx@sha256:def");
+    expect(calls[1]).toEqual({
+      ref: "nginx:latest",
+      options: {},
+      auth: undefined,
+    });
+  });
+
   it("supports callback-style docker.pull with options", async () => {
     const pulled: string[] = [];
     const stream = progressStream([{ status: "ok" }]);

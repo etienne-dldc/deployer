@@ -15,6 +15,7 @@ describe("loadConfig", () => {
       rootDir: resolve(".deployer"),
       socketPath: resolve(".deployer/run/deployer.sock"),
       dockerSocket: "/var/run/docker.sock",
+      dockerConfigPath: "/root/.docker/config.json",
       runnerImage: "deployer-runner-base:dev",
       runTimeoutMs: 120_000,
     });
@@ -45,6 +46,13 @@ describe("loadConfig", () => {
 
   it("rejects an invalid port", () => {
     expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", PORT: "nope" })).toThrow("Invalid PORT");
+  });
+
+  it("honours an explicit Docker config path", () => {
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_DOCKER_CONFIG: "/run/docker-config.json" })
+        .dockerConfigPath,
+    ).toBe("/run/docker-config.json");
   });
 
   it("reads the run timeout", () => {
