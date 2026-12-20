@@ -4,9 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeQuery, q } from "./client.ts";
-import type { ServiceConfig, ServiceState, ServiceVersion } from "../../sdk/graph.ts";
+import type {
+  SecretDeclarationEntry,
+  ServiceConfig,
+  ServiceState,
+  ServiceVersion,
+} from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import { SecretsStore } from "../secrets/store.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -60,6 +66,7 @@ describe("internal socket", () => {
   let server: Server;
   let tokens: RunTokenStore;
   let services: FakeServices;
+  let secrets: SecretsStore;
   let token: string;
   let options: { socket: string; token: string };
 
@@ -68,11 +75,12 @@ describe("internal socket", () => {
     socketPath = join(directory, "deployer.sock");
 
     services = new FakeServices();
+    secrets = new SecretsStore(join(directory, "secrets"));
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
     options = { socket: socketPath, token };
 
-    const { engine } = createDeployerEngine(services);
+    const { engine } = createDeployerEngine(services, secrets);
     server = await createInternalServer({ socketPath, tokens, engine });
   });
 
@@ -117,11 +125,65 @@ describe("internal socket", () => {
     await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).rejects.toThrow(
       "network.ensure is not implemented yet",
     );
-    await expect(executeQuery(q.Graph.secrets.ensure([]), options)).rejects.toThrow(
-      "secrets.ensure is not implemented yet",
-    );
     await expect(executeQuery(q.Graph.image.resolve("nginx:latest"), options)).rejects.toThrow(
       "image.resolve is not implemented yet",
+    );
+  });
+
+  it("round-trips secrets declarations and snapshot through the graph", async () => {
+    const entries: SecretDeclarationEntry[] = [
+      {
+        group: "caddy",
+        name: "OVH_ENDPOINT",
+        declaration: {
+          description: "OVH API endpoint",
+          secret: false,
+          defaultValue: "ovh-eu",
+        },
+      },
+      {
+        group: "caddy",
+        name: "GENERATED",
+        declaration: { generate: true, length: 12 },
+      },
+    ];
+
+    const first = await executeQuery(q.Graph.secrets.ensure(entries), options);
+    expect(first.generated).toEqual(["caddy/GENERATED"]);
+    expect(first.undeclared).toEqual([]);
+    expect(first.values.map((entry) => [entry.group, entry.name])).toEqual([
+      ["caddy", "GENERATED"],
+      ["caddy", "OVH_ENDPOINT"],
+    ]);
+    const generated = first.values.find((entry) => entry.name === "GENERATED")?.value;
+    expect(generated).toMatch(/^[A-Za-z0-9]{12}$/);
+    expect(first.values.find((entry) => entry.name === "OVH_ENDPOINT")?.value).toBe("ovh-eu");
+
+    const second = await executeQuery(q.Graph.secrets.ensure(entries), options);
+    expect(second.generated).toEqual([]);
+    expect(second.values.find((entry) => entry.name === "GENERATED")?.value).toBe(generated);
+  });
+
+  it("rejects missing required and duplicate declarations over the graph", async () => {
+    const missing: SecretDeclarationEntry[] = [
+      {
+        group: "caddy",
+        name: "OVH_APPLICATION_KEY",
+        declaration: { description: "OVH API application key (for DNS-01 challenge)" },
+      },
+      { group: "caddy", name: "OVH_APPLICATION_SECRET", declaration: {} },
+    ];
+
+    await expect(executeQuery(q.Graph.secrets.ensure(missing), options)).rejects.toThrow(
+      /missing required secrets \(2\):[\s\S]*caddy\/OVH_APPLICATION_KEY   OVH API application key \(for DNS-01 challenge\)[\s\S]*caddy\/OVH_APPLICATION_SECRET[\s\S]*Set them with: PUT \/api\/secrets\/<group>\/<NAME>/,
+    );
+
+    const duplicate: SecretDeclarationEntry[] = [
+      { group: "caddy", name: "KEY", declaration: {} },
+      { group: "caddy", name: "KEY", declaration: {} },
+    ];
+    await expect(executeQuery(q.Graph.secrets.ensure(duplicate), options)).rejects.toThrow(
+      /duplicate secret declaration for caddy\/KEY/,
     );
   });
 
@@ -161,7 +223,7 @@ describe("internal socket", () => {
   });
 
   it("refuses to bind a socket another controller is serving", async () => {
-    const { engine } = createDeployerEngine(services);
+    const { engine } = createDeployerEngine(services, secrets);
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(
       /already listening/,

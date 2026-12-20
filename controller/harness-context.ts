@@ -116,9 +116,22 @@ function secretDeclarationEntries(declarations: SecretDeclarations): SecretDecla
 function secretSnapshotFromWire(snapshot: SecretSnapshotWire): SecretSnapshot {
   const values: SecretValues = {};
   for (const entry of snapshot.values) {
-    const group = values[entry.group] ?? {};
-    group[entry.name] = entry.value;
-    values[entry.group] = group;
+    let group = Object.hasOwn(values, entry.group) ? values[entry.group] : undefined;
+    if (group === undefined) {
+      group = {};
+      Object.defineProperty(values, entry.group, {
+        value: group,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    Object.defineProperty(group, entry.name, {
+      value: entry.value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return {
     values,

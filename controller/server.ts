@@ -1,9 +1,13 @@
 import { createAdaptorServer } from "@hono/node-server";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { Server } from "node:http";
+import { join } from "node:path";
 import { isAuthorized } from "./auth.ts";
 import type { Config } from "./config.ts";
 import type { ApplyRequest, ApplyResult } from "./pipeline/apply.ts";
+import { isPlainRecord } from "./secrets/declarations.ts";
+import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
+import { SecretsStore } from "./secrets/store.ts";
 import { InvalidPackageError } from "../artifact/errors.ts";
 
 /** Deploy archives are small; anything bigger is rejected before parsing. */
@@ -11,7 +15,11 @@ export const MAX_APPLY_BYTES = 20 * 1024 * 1024;
 
 export type ApplyHandler = (request: ApplyRequest) => Promise<ApplyResult>;
 
-export function createApp(config: Config, apply: ApplyHandler): Hono {
+export function createApp(
+  config: Config,
+  apply: ApplyHandler,
+  secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
+): Hono {
   const app = new Hono();
 
   app.use("*", async (context, next) => {
@@ -19,10 +27,13 @@ export function createApp(config: Config, apply: ApplyHandler): Hono {
     context.header("cache-control", "no-store");
   });
 
+  const authorized = (context: Context): boolean =>
+    isAuthorized(context.req.header("authorization"), config.publicToken);
+
   app.get("/status", (context) => context.text("ok"));
 
   app.post("/api/apply", async (context) => {
-    if (!isAuthorized(context.req.header("authorization"), config.publicToken)) {
+    if (!authorized(context)) {
       return context.json({ error: "unauthorized" }, 401);
     }
 
@@ -50,9 +61,73 @@ export function createApp(config: Config, apply: ApplyHandler): Hono {
     }
   });
 
+  app.get("/api/secrets", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json(await secrets.view());
+  });
+
+  app.put("/api/secrets/:group/:name", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const body = asObject(await readJsonBody(context), "request body");
+    if (!Object.hasOwn(body, "value") || typeof body.value !== "string") {
+      throw new SecretValidationError('request body must be {"value": "..."}');
+    }
+    return context.json(
+      await secrets.setValue(context.req.param("group"), context.req.param("name"), body.value),
+    );
+  });
+
+  app.delete("/api/secrets/:group/:name", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json(
+      await secrets.deleteValue(context.req.param("group"), context.req.param("name")),
+    );
+  });
+
+  app.post("/api/secrets/:group/:name/generate", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json(
+      await secrets.generateValue(context.req.param("group"), context.req.param("name")),
+    );
+  });
+
+  app.put("/api/secrets/:group", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const group = context.req.param("group");
+    const body = asObject(await readJsonBody(context), "request body");
+    if (!Object.hasOwn(body, "values")) {
+      throw new SecretValidationError('request body must be {"values": {...}}');
+    }
+    const rawValues = asObject(body.values, "values");
+    const values: Record<string, string> = Object.create(null);
+    for (const [name, value] of Object.entries(rawValues)) {
+      if (typeof value !== "string") {
+        throw new SecretValidationError(`secret ${group}/${name}: value must be a string`);
+      }
+      values[name] = value;
+    }
+    return context.json(await secrets.setGroup(group, values));
+  });
+
   app.notFound((context) => context.json({ error: "not found" }, 404));
 
   app.onError((error, context) => {
+    if (error instanceof SecretValidationError) {
+      return context.json({ error: error.message }, 400);
+    }
+    if (error instanceof SecretNotFoundError) {
+      return context.json({ error: error.message }, 404);
+    }
     console.error(error);
     return context.json({ error: "internal server error" }, 500);
   });
@@ -60,8 +135,31 @@ export function createApp(config: Config, apply: ApplyHandler): Hono {
   return app;
 }
 
-export function createServer(config: Config, apply: ApplyHandler): Server {
+export function createServer(
+  config: Config,
+  apply: ApplyHandler,
+  secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
+): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
-  return createAdaptorServer({ fetch: createApp(config, apply).fetch }) as Server;
+  return createAdaptorServer({ fetch: createApp(config, apply, secrets).fetch }) as Server;
+}
+
+async function readJsonBody(context: Context): Promise<unknown> {
+  const text = await context.req.text();
+  if (text.trim() === "") {
+    throw new SecretValidationError("request body is required");
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new SecretValidationError("request body must be valid JSON");
+  }
+}
+
+function asObject(value: unknown, label: string): Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    throw new SecretValidationError(`${label} must be a JSON object`);
+  }
+  return value;
 }

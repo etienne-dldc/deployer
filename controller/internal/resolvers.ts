@@ -2,15 +2,22 @@ import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
 import type { Graph } from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import type { SecretsStore } from "../secrets/store.ts";
+import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
 import { RunKey } from "./run-context.ts";
 
 export type DeployerGraph = TGraphOf<{ Graph: Graph }>;
 
 /**
  * Resolvers behind the internal socket. They are a thin mapping onto the
- * service manager: no reconciliation, no defaults, no ownership checks.
+ * service manager and secrets store: no reconciliation, no defaults, no
+ * ownership checks.
  */
-export function createResolvers(graph: DeployerGraph, services: ServiceManager): TResolver[] {
+export function createResolvers(
+  graph: DeployerGraph,
+  services: ServiceManager,
+  secrets: SecretsStore,
+): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
 
@@ -46,8 +53,9 @@ export function createResolvers(graph: DeployerGraph, services: ServiceManager):
       throw new Error("network.ensure is not implemented yet");
     }),
 
-    fn(graph.Graph.secrets.ensure, () => {
-      throw new Error("secrets.ensure is not implemented yet");
+    fn(graph.Graph.secrets.ensure, async (_context, [entries]) => {
+      const snapshot = await secrets.ensure(declarationsFromWire(entries));
+      return snapshotToWire(snapshot);
     }),
 
     fn(graph.Graph.image.resolve, () => {

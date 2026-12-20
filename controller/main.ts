@@ -9,13 +9,15 @@ import { RunTokenStore } from "./internal/tokens.ts";
 import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
+import { SecretsStore } from "./secrets/store.ts";
 import { createServer } from "./server.ts";
 
 const config = loadConfig();
 
 const docker = createDockerClient(config.dockerSocket);
 const services = createServiceManager(docker);
-const { engine } = createDeployerEngine(services);
+const secrets = new SecretsStore(join(config.rootDir, "secrets"));
+const { engine } = createDeployerEngine(services, secrets);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const apply = createApplyService({
@@ -39,7 +41,7 @@ const orphans = await removeOrphanRuns(docker).catch((error: unknown) => {
   return 0;
 });
 
-const server = createServer(config, (request) => apply.apply(request));
+const server = createServer(config, (request) => apply.apply(request), secrets);
 
 server.listen(config.port, config.host, () => {
   console.log(`deployer controller listening on http://${config.host}:${config.port}`);

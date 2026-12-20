@@ -3,6 +3,7 @@ import { createEngine, parse, type TEngine } from "@dldc/ts-api/server";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "../../sdk/graph.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import type { SecretsStore } from "../secrets/store.ts";
 import { createResolvers, type DeployerGraph } from "./resolvers.ts";
 
 /**
@@ -25,12 +26,15 @@ export interface DeployerEngine {
  * Parsing the same file the SDK types come from keeps one wire contract, and
  * lets ts-api validate arguments and results on the controller side.
  */
-export function createDeployerEngine(services: ServiceManager): DeployerEngine {
+export function createDeployerEngine(
+  services: ServiceManager,
+  secrets: SecretsStore,
+): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
     graph,
     entries: ["Graph"],
-    resolvers: createResolvers(graph, services),
+    resolvers: createResolvers(graph, services, secrets),
   });
 
   return { graph, engine };

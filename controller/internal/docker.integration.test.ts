@@ -9,6 +9,7 @@ import type { ServiceConfig } from "../../sdk/graph.ts";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { createDockerClient } from "../docker/client.ts";
 import { createServiceManager, type ServiceManager } from "../docker/services.ts";
+import { SecretsStore } from "../secrets/store.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -35,6 +36,7 @@ describe.skipIf(!enabled)("docker integration", () => {
   const name = `deployer-it-${suffix}`;
   const errorName = `deployer-it-err-${suffix}`;
   const socketPath = join(tmpdir(), `${name}.sock`);
+  const secretsDir = join(tmpdir(), `${name}-secrets`);
 
   let server: Server;
   let services: ServiceManager;
@@ -53,7 +55,8 @@ describe.skipIf(!enabled)("docker integration", () => {
     });
     options = { socket: socketPath, token };
 
-    const { engine } = createDeployerEngine(services);
+    const secrets = new SecretsStore(secretsDir);
+    const { engine } = createDeployerEngine(services, secrets);
     server = await createInternalServer({ socketPath, tokens, engine });
   }, 30_000);
 
@@ -64,6 +67,7 @@ describe.skipIf(!enabled)("docker integration", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     await rm(socketPath, { force: true });
+    await rm(secretsDir, { recursive: true, force: true });
   }, 120_000);
 
   it("answers the version and run metadata", async () => {

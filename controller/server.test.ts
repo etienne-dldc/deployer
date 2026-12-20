@@ -1,8 +1,12 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Config } from "./config.ts";
 import type { ApplyHandler } from "./server.ts";
 import { MAX_APPLY_BYTES, createServer } from "./server.ts";
+import { SecretsStore } from "./secrets/store.ts";
 import { InvalidPackageError } from "../artifact/errors.ts";
 
 const config: Config = {
@@ -24,9 +28,13 @@ const success: ApplyHandler = async () => ({
 });
 
 const servers: ReturnType<typeof createServer>[] = [];
+const directories: string[] = [];
 
 async function startServer(apply: ApplyHandler = success): Promise<string> {
-  const server = createServer(config, apply);
+  const directory = await mkdtemp(join(tmpdir(), "deployer-server-"));
+  directories.push(directory);
+  const secrets = new SecretsStore(join(directory, "secrets"));
+  const server = createServer(config, apply, secrets);
   servers.push(server);
 
   await new Promise<void>((resolve, reject) => {
@@ -47,6 +55,9 @@ afterEach(async () => {
           server.closeAllConnections();
         }),
     ),
+  );
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
 

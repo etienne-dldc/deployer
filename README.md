@@ -88,10 +88,10 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply` |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply` and `/api/secrets` |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history) and `run/` (socket, scratch) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch) and `secrets/` (declarations and values) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages |
@@ -133,6 +133,52 @@ The controller then:
 registry. Keep it private: bind it to `127.0.0.1` and let CI reach it over SSH
 (see [deployer-sandbox](https://github.com/etienne-sandbox/deployer-sandbox),
 which uses a key restricted to a single apply command).
+
+## Secrets
+
+Deploy packages declare the secrets they need; the controller stores values on
+the host under `DEPLOYER_DATA_DIR/secrets`:
+
+```
+DEPLOYER_DATA_DIR/secrets/
+  declarations.json       last validated manifest, for the API and UI
+  caddy.env               values with env-manager metadata comments
+  librechat.env
+```
+
+The directory is `0700` and files are `0600`; writes use a temp file + rename
+through one serialized store. `declarations.json` is rewritten on every
+successful validation before values are resolved, so a failed apply still leaves
+`GET /api/secrets` able to show what is missing. Each `<group>.env` holds the
+stored values and env-manager-compatible metadata comments (`# @description`,
+`# @type`, `# @secret`, `# @required`, `# @length`, `# @generate`). Default
+values are never written to `.env`; values stored for a name no longer declared
+are preserved in the file and reported as `undeclared`, but are never injected
+into secrets.
+
+For each declared variable, resolution uses a non-empty stored value, then
+`defaultValue`, then a generated value when `generate: true` (stored immediately
+so it survives the next apply), and otherwise reports the variable as missing.
+Missing required secrets fail the ensure with every `group/NAME` and its
+description:
+
+```
+missing required secrets (1):
+  caddy/OVH_APPLICATION_KEY   OVH API application key (for DNS-01 challenge)
+Set them with: PUT /api/secrets/<group>/<NAME>
+```
+
+All secrets endpoints require `authorization: Bearer $DEPLOYER_TOKEN`
+(`401 {"error":"unauthorized"}` otherwise). Validation errors are `400` and
+unknown groups or names are `404`, each with `{"error":"…"}`.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/secrets` | Sorted groups/variables with status (`set`, `default` or `missing`), required `missing` list and `undeclared` list. `value` is returned only when `secret: false` and a value resolves. |
+| `PUT` | `/api/secrets/:group/:name` | Set one value; body `{"value":"…"}`. Validates and stores the value, returns the variable view. |
+| `DELETE` | `/api/secrets/:group/:name` | Clear the stored value (declaration metadata stays); returns the variable view, falling back to a default if declared. |
+| `POST` | `/api/secrets/:group/:name/generate` | Replace a value with a fresh generated one; `400` unless declared with `generate: true`. |
+| `PUT` | `/api/secrets/:group` | Set many values atomically; body `{"values":{"NAME":"…"}}`. Every name and value is validated before anything is written. |
 
 ## Docker
 
