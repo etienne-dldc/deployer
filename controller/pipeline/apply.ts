@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { describePackage, extractDeployPackage, readDeployPackage } from "../../artifact/index.ts";
 import type { LogLevel } from "../../sdk/graph.ts";
 import type { RunTokenStore } from "../internal/tokens.ts";
+import { ObsoleteStore } from "../service/obsolete.ts";
 import { DeployRepository } from "./repo.ts";
 import { DEFAULT_RUN_TIMEOUT_MS, runDeployContainer } from "./run.ts";
 
@@ -36,6 +37,8 @@ export interface ApplyServiceOptions {
   /** Image that runs deploy packages. */
   runnerImage: string;
   runTimeoutMs?: number;
+  /** Shared obsolete set store; defaults to one rooted at `rootDir`. */
+  obsolete?: ObsoleteStore;
 }
 
 /**
@@ -56,6 +59,7 @@ export interface ApplyServiceOptions {
 export function createApplyService(options: ApplyServiceOptions): ApplyService {
   const queue = new SerialQueue();
   const workRoot = join(options.rootDir, "run", "work");
+  const obsolete = options.obsolete ?? new ObsoleteStore(options.rootDir);
 
   return {
     apply(request) {
@@ -115,12 +119,15 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
         options.tokens.revoke(token);
       }
 
+      await obsolete.commitPending(runId);
+
       log("info", "apply succeeded");
       return { runId, commit, status: "success", logs: logs.join("") };
     } catch (error) {
       log("error", errorMessage(error));
       return { runId, commit, status: "failed", logs: logs.join("") };
     } finally {
+      obsolete.discardPending(runId);
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }

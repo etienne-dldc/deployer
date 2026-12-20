@@ -4,6 +4,7 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
+import type { ObsoleteStore } from "../service/obsolete.ts";
 import { RunKey } from "./run-context.ts";
 
 export type DeployerGraph = TGraphOf<{ Graph: Graph }>;
@@ -17,6 +18,7 @@ export function createResolvers(
   graph: DeployerGraph,
   services: ServiceManager,
   secrets: SecretsStore,
+  obsolete: ObsoleteStore,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -41,8 +43,13 @@ export function createResolvers(
       services.update(name, config, options.version),
     ),
 
-    fn(graph.Graph.service.setObsolete, () => {
-      throw new Error("service.setObsolete is not implemented yet");
+    fn(graph.Graph.service.setObsolete, (context, [names]) => {
+      if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) {
+        throw new Error("service.setObsolete expects an array of service name strings");
+      }
+      const run = context.getOrFail(RunKey.Consumer);
+      obsolete.setPending(run.id, names);
+      return null;
     }),
 
     fn(graph.Graph.wait.serviceConverged, (_context, [name, options]) =>

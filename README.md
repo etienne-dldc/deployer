@@ -88,10 +88,10 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply` and `/api/secrets` |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `/api/services` and `/api/secrets` |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values) and `services/` (controller-owned service files) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages |
@@ -166,6 +166,26 @@ running task without a Swarm service update, returning the live version.
 Changing any other field or target, or omitting `reload`, updates the service
 normally after writing the files. A stale `version` on a files-only update
 fails with a version-conflict error before anything is written.
+
+### Deleting services
+
+An apply never deletes a service. After reconciling its plan, the package calls
+`ctx.service.setObsolete(names)` with the owned services it no longer declares.
+The controller stages the last call for that run and commits it on success to
+`DEPLOYER_DATA_DIR/services.json` (atomic temp-file + rename, sorted unique
+names). A failed or timed-out run discards its staged set, and a successful run
+that never calls `setObsolete` leaves the previous set untouched.
+
+All services endpoints require `authorization: Bearer $DEPLOYER_TOKEN`
+(`401 {"error":"unauthorized"}` otherwise):
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/services` | Live services sorted by name, each `{ name, image, replicas, toDelete }`; `toDelete` reflects the persisted obsolete set. |
+| `DELETE` | `/api/services/:name` | Explicitly remove one service (including its controller-owned files), drop it from the obsolete set, and return `{ name, deleted: true }`. An unknown service is `404 {"error":"…"}`. Deletion is never gated on `toDelete`. |
+
+A package mistake can mark a service for deletion, but only the explicit
+`DELETE` removes it.
 
 ## Secrets
 

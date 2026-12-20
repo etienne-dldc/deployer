@@ -2,14 +2,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ServiceConfig, ServiceState } from "../sdk/graph.ts";
 import type { Config } from "./config.ts";
-import type { ApplyHandler } from "./server.ts";
+import type { ApplyHandler, ServicesApi } from "./server.ts";
 import { MAX_APPLY_BYTES, createServer } from "./server.ts";
 import { SecretsStore } from "./secrets/store.ts";
+import { ObsoleteStore } from "./service/obsolete.ts";
 import { InvalidPackageError } from "../artifact/errors.ts";
 
-const config: Config = {
+const baseConfig: Config = {
   port: 0,
   host: "127.0.0.1",
   publicToken: "test-token",
@@ -29,14 +31,18 @@ const success: ApplyHandler = async () => ({
 
 const servers: ReturnType<typeof createServer>[] = [];
 const directories: string[] = [];
+const authHeaders = { authorization: "Bearer test-token" };
 
-async function startServer(apply: ApplyHandler = success): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "deployer-server-"));
-  directories.push(directory);
-  const secrets = new SecretsStore(join(directory, "secrets"));
-  const server = createServer(config, apply, secrets);
+function configFor(directory: string): Config {
+  return {
+    ...baseConfig,
+    rootDir: directory,
+    socketPath: join(directory, "run", "deployer.sock"),
+  };
+}
+
+async function listen(server: ReturnType<typeof createServer>): Promise<string> {
   servers.push(server);
-
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
@@ -44,6 +50,63 @@ async function startServer(apply: ApplyHandler = success): Promise<string> {
 
   const address = server.address() as AddressInfo;
   return `http://127.0.0.1:${address.port}`;
+}
+
+function createFakeServices(initial: ServiceState[] = []) {
+  const services = new Map(initial.map((service) => [service.name, service]));
+  const removed: string[] = [];
+  const api: ServicesApi = {
+    list: async () => [...services.values()],
+    inspect: async (name) => services.get(name) ?? null,
+    remove: async (name) => {
+      removed.push(name);
+      services.delete(name);
+      return null;
+    },
+  };
+  return { api, services, removed };
+}
+
+async function startServer(apply: ApplyHandler = success): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "deployer-server-"));
+  directories.push(directory);
+  const secrets = new SecretsStore(join(directory, "secrets"));
+  const server = createServer(
+    configFor(directory),
+    apply,
+    secrets,
+    createFakeServices().api,
+    new ObsoleteStore(directory),
+  );
+  return listen(server);
+}
+
+async function startServicesServer(
+  options: {
+    services?: ServiceState[];
+    obsolete?: string[];
+    provider?: ServicesApi;
+  } = {},
+) {
+  const directory = await mkdtemp(join(tmpdir(), "deployer-services-api-"));
+  directories.push(directory);
+  const obsolete = new ObsoleteStore(directory);
+  if (options.obsolete !== undefined) {
+    await obsolete.replace(options.obsolete);
+  }
+  const fake = createFakeServices(options.services);
+  const server = createServer(
+    configFor(directory),
+    success,
+    new SecretsStore(join(directory, "secrets")),
+    options.provider ?? fake.api,
+    obsolete,
+  );
+  return { baseUrl: await listen(server), fake, obsolete };
+}
+
+function serviceState(name: string, config: ServiceConfig): ServiceState {
+  return { name, config, version: 1 };
 }
 
 afterEach(async () => {
@@ -139,5 +202,120 @@ describe("controller server", () => {
     const response = await fetch(`${baseUrl}/api/graph`, { method: "POST" });
 
     expect(response.status).toBe(404);
+  });
+
+  it("lists live services sorted by name with their toDelete mark", async () => {
+    const { baseUrl } = await startServicesServer({
+      services: [
+        serviceState("dozzle", { image: "amir20/dozzle:v8", replicas: 1 }),
+        serviceState("old-site", { image: "nginx:1.27", replicas: 2 }),
+        serviceState("caddy", { image: "caddy:2", replicas: 1 }),
+      ],
+      obsolete: ["old-site", "missing-service"],
+    });
+
+    const response = await fetch(`${baseUrl}/api/services`, { headers: authHeaders });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      services: [
+        { name: "caddy", image: "caddy:2", replicas: 1, toDelete: false },
+        { name: "dozzle", image: "amir20/dozzle:v8", replicas: 1, toDelete: false },
+        { name: "old-site", image: "nginx:1.27", replicas: 2, toDelete: true },
+      ],
+    });
+  });
+
+  it("deletes a service manually and drops its obsolete mark", async () => {
+    const { baseUrl, fake, obsolete } = await startServicesServer({
+      services: [
+        serviceState("caddy", { image: "caddy:2", replicas: 1 }),
+        serviceState("old-site", { image: "nginx:1.27", replicas: 1 }),
+      ],
+      obsolete: ["old-site", "kept"],
+    });
+
+    const marked = await fetch(`${baseUrl}/api/services/old-site`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(marked.status).toBe(200);
+    await expect(marked.json()).resolves.toEqual({ name: "old-site", deleted: true });
+    expect(fake.services.has("old-site")).toBe(false);
+    expect(fake.removed).toEqual(["old-site"]);
+    await expect(obsolete.read()).resolves.toEqual(["kept"]);
+
+    // Deletion is explicit and never gated on toDelete.
+    const unmarked = await fetch(`${baseUrl}/api/services/caddy`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(unmarked.status).toBe(200);
+    await expect(unmarked.json()).resolves.toEqual({ name: "caddy", deleted: true });
+    expect(fake.services.has("caddy")).toBe(false);
+    expect(fake.removed).toEqual(["old-site", "caddy"]);
+  });
+
+  it("returns 404 when deleting an unknown service without touching marks", async () => {
+    const { baseUrl, fake, obsolete } = await startServicesServer({
+      services: [serviceState("caddy", { image: "caddy:2", replicas: 1 })],
+      obsolete: ["ghost"],
+    });
+
+    const response = await fetch(`${baseUrl}/api/services/ghost`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({
+      error: expect.stringContaining("not found"),
+    });
+    expect(fake.removed).toEqual([]);
+    await expect(obsolete.read()).resolves.toEqual(["ghost"]);
+  });
+
+  it("requires the deployer bearer token for the services API", async () => {
+    const { baseUrl, fake } = await startServicesServer({
+      services: [serviceState("web", { image: "nginx", replicas: 1 })],
+    });
+    const requests: { path: string; method: string }[] = [
+      { path: "/api/services", method: "GET" },
+      { path: "/api/services/web", method: "DELETE" },
+    ];
+    const headers = [{}, { authorization: "Bearer wrong-token" }];
+
+    for (const request of requests) {
+      for (const header of headers) {
+        const response = await fetch(`${baseUrl}${request.path}`, {
+          method: request.method,
+          headers: header,
+        });
+        expect(response.status).toBe(401);
+        await expect(response.json()).resolves.toEqual({ error: "unauthorized" });
+      }
+    }
+    expect(fake.services.has("web")).toBe(true);
+    expect(fake.removed).toEqual([]);
+  });
+
+  it("returns 500 when the services provider fails", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { baseUrl } = await startServicesServer({
+        provider: {
+          list: async () => {
+            throw new Error("docker unavailable");
+          },
+          inspect: async () => null,
+          remove: async () => null,
+        },
+      });
+
+      const response = await fetch(`${baseUrl}/api/services`, { headers: authHeaders });
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: "internal server error" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

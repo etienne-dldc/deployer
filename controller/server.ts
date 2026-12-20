@@ -8,6 +8,8 @@ import type { ApplyRequest, ApplyResult } from "./pipeline/apply.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
 import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
 import { SecretsStore } from "./secrets/store.ts";
+import { ObsoleteStore } from "./service/obsolete.ts";
+import type { ServiceState } from "../sdk/graph.ts";
 import { InvalidPackageError } from "../artifact/errors.ts";
 
 /** Deploy archives are small; anything bigger is rejected before parsing. */
@@ -15,10 +17,19 @@ export const MAX_APPLY_BYTES = 20 * 1024 * 1024;
 
 export type ApplyHandler = (request: ApplyRequest) => Promise<ApplyResult>;
 
+/** The subset of ServiceManager the public services API needs. */
+export interface ServicesApi {
+  list(): Promise<ServiceState[]>;
+  inspect(name: string): Promise<ServiceState | null>;
+  remove(name: string): Promise<null>;
+}
+
 export function createApp(
   config: Config,
   apply: ApplyHandler,
   secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
+  services?: ServicesApi,
+  obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
 ): Hono {
   const app = new Hono();
 
@@ -29,6 +40,13 @@ export function createApp(
 
   const authorized = (context: Context): boolean =>
     isAuthorized(context.req.header("authorization"), config.publicToken);
+
+  const requireServices = (): ServicesApi => {
+    if (services === undefined) {
+      throw new Error("services API is not configured");
+    }
+    return services;
+  };
 
   app.get("/status", (context) => context.text("ok"));
 
@@ -59,6 +77,42 @@ export function createApp(
       }
       throw error;
     }
+  });
+
+  app.get("/api/services", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    const live = await requireServices().list();
+    const obsoleteNames = new Set(await obsolete.read());
+    const entries = live
+      .map((state) => ({
+        name: state.name,
+        image: state.config.image,
+        replicas: state.config.replicas,
+        toDelete: obsoleteNames.has(state.name),
+      }))
+      .sort((a, b) => compareText(a.name, b.name));
+
+    return context.json({ services: entries });
+  });
+
+  app.delete("/api/services/:name", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    const api = requireServices();
+    const name = context.req.param("name");
+    const live = await api.inspect(name);
+    if (live === null) {
+      return context.json({ error: `service "${name}" not found` }, 404);
+    }
+
+    await api.remove(name);
+    await obsolete.remove(name);
+    return context.json({ name, deleted: true });
   });
 
   app.get("/api/secrets", async (context) => {
@@ -139,10 +193,14 @@ export function createServer(
   config: Config,
   apply: ApplyHandler,
   secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
+  services?: ServicesApi,
+  obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
-  return createAdaptorServer({ fetch: createApp(config, apply, secrets).fetch }) as Server;
+  return createAdaptorServer({
+    fetch: createApp(config, apply, secrets, services, obsolete).fetch,
+  }) as Server;
 }
 
 async function readJsonBody(context: Context): Promise<unknown> {
@@ -162,4 +220,8 @@ function asObject(value: unknown, label: string): Record<string, unknown> {
     throw new SecretValidationError(`${label} must be a JSON object`);
   }
   return value;
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Graph } from "../../sdk/graph.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import type { SecretsStore } from "../secrets/store.ts";
+import type { ObsoleteStore } from "../service/obsolete.ts";
 import { createResolvers, type DeployerGraph } from "./resolvers.ts";
 
 /**
@@ -29,12 +30,13 @@ export interface DeployerEngine {
 export function createDeployerEngine(
   services: ServiceManager,
   secrets: SecretsStore,
+  obsolete: ObsoleteStore,
 ): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
     graph,
     entries: ["Graph"],
-    resolvers: createResolvers(graph, services, secrets),
+    resolvers: createResolvers(graph, services, secrets, obsolete),
   });
 
   return { graph, engine };

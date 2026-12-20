@@ -13,6 +13,7 @@ import type {
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import { SecretsStore } from "../secrets/store.ts";
+import { ObsoleteStore } from "../service/obsolete.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -67,6 +68,7 @@ describe("internal socket", () => {
   let tokens: RunTokenStore;
   let services: FakeServices;
   let secrets: SecretsStore;
+  let obsolete: ObsoleteStore;
   let token: string;
   let options: { socket: string; token: string };
 
@@ -76,11 +78,12 @@ describe("internal socket", () => {
 
     services = new FakeServices();
     secrets = new SecretsStore(join(directory, "secrets"));
+    obsolete = new ObsoleteStore(directory);
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
     options = { socket: socketPath, token };
 
-    const { engine } = createDeployerEngine(services, secrets);
+    const { engine } = createDeployerEngine(services, secrets, obsolete);
     server = await createInternalServer({ socketPath, tokens, engine });
   });
 
@@ -118,10 +121,31 @@ describe("internal socket", () => {
     ).resolves.toBeNull();
   });
 
-  it("exposes clear placeholders for the later controller slices", async () => {
-    await expect(executeQuery(q.Graph.service.setObsolete(["old"]), options)).rejects.toThrow(
-      "service.setObsolete is not implemented yet",
+  it("stages setObsolete under the current run id, last call wins", async () => {
+    await expect(
+      executeQuery(q.Graph.service.setObsolete(["old-site", "old-site", "another"]), options),
+    ).resolves.toBeNull();
+    expect(obsolete.pending("run-1")).toEqual(["another", "old-site"]);
+
+    await expect(executeQuery(q.Graph.service.setObsolete(["last"]), options)).resolves.toBeNull();
+    expect(obsolete.pending("run-1")).toEqual(["last"]);
+    await expect(obsolete.read()).resolves.toEqual([]);
+  });
+
+  it("rejects invalid setObsolete names over the graph", async () => {
+    await expect(executeQuery(q.Graph.service.setObsolete([""]), options)).rejects.toThrow(
+      /non-empty/,
     );
+    await expect(executeQuery(q.Graph.service.setObsolete(["bad name"]), options)).rejects.toThrow(
+      /invalid obsolete service name/,
+    );
+    await expect(
+      executeQuery(q.Graph.service.setObsolete([42] as unknown as string[]), options),
+    ).rejects.toThrow();
+    expect(obsolete.pending("run-1")).toBeUndefined();
+  });
+
+  it("exposes clear placeholders for the later controller slices", async () => {
     await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).rejects.toThrow(
       "network.ensure is not implemented yet",
     );
@@ -223,7 +247,7 @@ describe("internal socket", () => {
   });
 
   it("refuses to bind a socket another controller is serving", async () => {
-    const { engine } = createDeployerEngine(services, secrets);
+    const { engine } = createDeployerEngine(services, secrets, obsolete);
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(
       /already listening/,

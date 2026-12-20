@@ -10,6 +10,7 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 import { createDockerClient } from "../docker/client.ts";
 import { createServiceManager, type ServiceManager } from "../docker/services.ts";
 import { SecretsStore } from "../secrets/store.ts";
+import { ObsoleteStore } from "../service/obsolete.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -57,7 +58,8 @@ describe.skipIf(!enabled)("docker integration", () => {
     options = { socket: socketPath, token };
 
     const secrets = new SecretsStore(secretsDir);
-    const { engine } = createDeployerEngine(services, secrets);
+    const obsolete = new ObsoleteStore(dataDir);
+    const { engine } = createDeployerEngine(services, secrets, obsolete);
     server = await createInternalServer({ socketPath, tokens, engine });
   }, 30_000);
 

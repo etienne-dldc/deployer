@@ -10,6 +10,7 @@ import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
 import { SecretsStore } from "./secrets/store.ts";
+import { ObsoleteStore } from "./service/obsolete.ts";
 import { createServer } from "./server.ts";
 
 const config = loadConfig();
@@ -17,7 +18,8 @@ const config = loadConfig();
 const docker = createDockerClient(config.dockerSocket);
 const services = createServiceManager(docker, config.rootDir);
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
-const { engine } = createDeployerEngine(services, secrets);
+const obsolete = new ObsoleteStore(config.rootDir);
+const { engine } = createDeployerEngine(services, secrets, obsolete);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const apply = createApplyService({
@@ -28,6 +30,7 @@ const apply = createApplyService({
   socketPath: config.socketPath,
   runnerImage: config.runnerImage,
   runTimeoutMs: config.runTimeoutMs,
+  obsolete,
 });
 
 const internal = await createInternalServer({
@@ -41,7 +44,7 @@ const orphans = await removeOrphanRuns(docker).catch((error: unknown) => {
   return 0;
 });
 
-const server = createServer(config, (request) => apply.apply(request), secrets);
+const server = createServer(config, (request) => apply.apply(request), secrets, services, obsolete);
 
 server.listen(config.port, config.host, () => {
   console.log(`deployer controller listening on http://${config.host}:${config.port}`);
