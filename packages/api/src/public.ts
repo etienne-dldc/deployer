@@ -1,8 +1,12 @@
+import type { MutationResult, QueryResult } from "@dldc/ts-api/transports/web/types";
+
 /**
- * The public management API schema, served by the controller at `POST /api/graph`.
+ * The public management API schema, served by the controller at `/api/graph/*`
+ * through the ts-api web transport.
  *
- * Keep this file self-contained and declarations-only (like `graph.ts`):
- * ts-api parses its TypeScript source at runtime and does not resolve imports.
+ * Keep this file self-contained and declarations-only apart from the type-only
+ * web transport markers (like `graph.ts`): ts-api parses its TypeScript source
+ * at runtime and does not resolve value imports.
  */
 export type PublicSecretType = "string" | "number" | "boolean" | "json";
 
@@ -93,34 +97,37 @@ export interface PublicSecretsRestoreResult {
 export interface PublicGraph {
   services: {
     /** Live Swarm services sorted by name, with their persisted `toDelete` mark. */
-    list: () => PublicServiceSummary[];
+    list: () => QueryResult<PublicServiceSummary[]>;
     /** Remove one service and drop it from the obsolete set. */
-    remove: (name: string) => PublicServiceRemoveResult;
+    remove: (name: string) => MutationResult<PublicServiceRemoveResult>;
   };
   deploys: {
     /** Persisted apply/redeploy run summaries, newest first. */
-    list: () => PublicDeployRunSummary[];
+    list: () => QueryResult<PublicDeployRunSummary[]>;
     /** One persisted run summary and its full log output. */
-    get: (runId: string) => PublicDeployRun;
+    get: (runId: string) => QueryResult<PublicDeployRun>;
   };
   redeploy: {
     /** Re-apply the last stored package, same as `POST /api/redeploy`. */
-    last: () => PublicDeployResult;
+    last: () => MutationResult<PublicDeployResult>;
   };
   secrets: {
     /** Declarations and statuses; secret values are never returned. */
-    view: () => PublicSecretsView;
+    view: () => QueryResult<PublicSecretsView>;
     /** Set one declared value and return the updated variable view. */
-    setValue: (group: string, name: string, value: string) => PublicSecretVariable;
+    setValue: (group: string, name: string, value: string) => MutationResult<PublicSecretVariable>;
     /** Clear one stored value and return the updated variable view. */
-    deleteValue: (group: string, name: string) => PublicSecretVariable;
+    deleteValue: (group: string, name: string) => MutationResult<PublicSecretVariable>;
     /** Replace a value declared with `generate: true` and return the updated variable view. */
-    generateValue: (group: string, name: string) => PublicSecretVariable;
+    generateValue: (group: string, name: string) => MutationResult<PublicSecretVariable>;
     /** Set several declared values atomically and return the updated group view. */
-    setGroup: (group: string, values: PublicSecretValueInput[]) => PublicSecretGroup;
+    setGroup: (
+      group: string,
+      values: PublicSecretValueInput[],
+    ) => MutationResult<PublicSecretGroup>;
     /** Canonical pretty-printed JSON plaintext backup, ready to save to a file. */
-    backup: () => string;
+    backup: () => QueryResult<string>;
     /** Validate and merge a plaintext JSON backup; returns the restored counts and view. */
-    restore: (jsonText: string) => PublicSecretsRestoreResult;
+    restore: (jsonText: string) => MutationResult<PublicSecretsRestoreResult>;
   };
 }

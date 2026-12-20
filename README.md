@@ -16,7 +16,7 @@ This repository is a pnpm workspace monorepo:
 | `packages/api` | Private `@dldc/deployer-api`: shared TypeScript types and the two ts-api schema sources — `graph.ts` for internal runs and `public.ts` for the management API. |
 | `packages/sdk` | `@dldc/deployer-sdk`: **types only.** `DeployContext`, `ServiceConfig` and friends, re-exported from `@dldc/deployer-api`. |
 | `packages/cli` | `@dldc/deployer-cli`: validates a `.tgz` and streams it over SSH. |
-| `packages/web` | Private `@dldc/deployer-web`: static React management SPA (Vite + TanStack Router/Query + Astryx + StyleX) that calls `POST /api/graph`. |
+| `packages/web` | Private `@dldc/deployer-web`: static React management SPA (Vite + TanStack Router/Query + Astryx + StyleX) that calls the `/api/graph/*` ts-api web transport. |
 | `examples/hello` | A working deploy package: reconciles one whoami service on `:8081`. |
 | `docker/runner-base` | The image that runs deploy packages (Node + harness only). |
 | `plans/` | Architecture and design notes. |
@@ -95,7 +95,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints (`POST /api/graph` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
@@ -114,10 +114,12 @@ those paths, and the daemon resolves them on the host.
 `packages/web` (`@dldc/deployer-web`, private) is a static React SPA (Vite,
 React 19, TanStack Router, TanStack Query, Astryx and StyleX). It talks to the
 controller through the typed ts-api public schema in
-`packages/api/src/public.ts` (`PublicGraph`), using `@dldc/ts-api/client`'s
-`query`/`queryToObject` against same-origin `POST /api/graph` by default. The
-browser client carries no bearer token and does not store secrets or tokens in
-local storage or cookies. The Overview page has a **Redeploy last package**
+`packages/api/src/public.ts` (`PublicGraph`), using `@dldc/ts-api/client` plus
+`execQuery`/`execMutation` from `@dldc/ts-api/transports/web/client` against a
+same-origin `/api/graph` base URL by default. Query endpoints are sent as GET
+with JsonURL-encoded args (falling back to POST when the URL is long); mutation
+endpoints are POST-only with a JSON args array. The browser client carries no
+bearer token and does not store secrets or tokens in local storage or cookies. The Overview page has a **Redeploy last package**
 button that confirms first, shows a pending state while the controller re-runs
 the last stored package, reports the run id/commit/status, and refreshes the
 services, secrets, and deploy history views when it finishes; a `status:
@@ -147,14 +149,16 @@ pnpm --filter @dldc/deployer-web preview  # local preview, proxies /api
 
 The controller image does not serve the SPA. Deploy `packages/web/dist` (or
 the `ghcr.io/etienne-dldc/deployer-web` image built from it) behind the same
-reverse proxy that authenticates the UI and forwards `POST /api/graph` to the
+reverse proxy that authenticates the UI and forwards `/api/graph/*` to the
 controller (default `http://127.0.0.1:8787`). The app uses root-relative URLs
 and a client-side router, so serve `index.html` as the fallback for unknown
 paths. When the reverse proxy runs in Swarm, it can reach the controller over
 the internal attachable `deployer-api` overlay as `deployer-controller:8787`;
 bootstrap creates that network and attaches the controller to it, while the
-controller's published port stays bound to `127.0.0.1:8787` on the host.
-Example nginx site:
+controller's published port stays bound to `127.0.0.1:8787` on the host. Note
+that Caddy must route `/api/graph/*` to the controller (this repo only
+documents the controller side; the infra reverse-proxy config is managed
+separately). Example nginx site:
 
 ```nginx
 server {
@@ -166,7 +170,7 @@ server {
   # Terminate TLS and add your authenticating proxy / forward-auth here.
   # This route can remove services, read deploy logs, and read or change
   # secrets, including plaintext backups.
-  location = /api/graph {
+  location /api/graph/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_set_header Host $host;
   }
@@ -177,7 +181,7 @@ server {
 }
 ```
 
-### `POST /api/graph`
+### `/api/graph/*` (ts-api web transport)
 
 The internal deploy-run ts-api schema `Graph` lives in
 `packages/api/src/graph.ts`; the public management schema `PublicGraph` lives
@@ -186,20 +190,31 @@ the private `@dldc/deployer-api` package. The controller build copies them to
 `packages/controller/dist/graph.ts` and
 `packages/controller/dist/public.ts`.
 
-The request body is the ts-api HTTP envelope `{ "path": [...], "args": [...] }`
-with the `PublicGraph` entry root, for example:
+The controller serves `PublicGraph` through `@dldc/ts-api/transports/web` under
+`/api/graph/*`: the endpoint path is appended to the base URL with dots between
+encoded segments (for example `/api/graph/PublicGraph.services.list`).
+Endpoints wrapped in `QueryResult<T>` use `GET` with JsonURL-encoded args in
+the query string (or a `POST` with the args array as JSON when the URL would be
+too long); endpoints wrapped in `MutationResult<T>` are `POST`-only with the
+raw args array as the JSON request body. A `GET` on a mutation is rejected
+with `405`. For example:
 
 ```sh
-curl -fsS -X POST http://127.0.0.1:8787/api/graph \
+# Query (GET with no args)
+curl -fsS http://127.0.0.1:8787/api/graph/PublicGraph.services.list
+
+# Mutation (POST with JSON args array)
+curl -fsS -X POST http://127.0.0.1:8787/api/graph/PublicGraph.redeploy.last \
   -H 'content-type: application/json' \
-  --data '{"path":["PublicGraph","services","list"],"args":[]}'
+  --data '[]'
 ```
 
 The response is the raw JSON result (`secrets.backup` returns the canonical
-pretty-printed backup text as a JSON string). Validation/client errors
-(including a redeploy with no deploy history or an invalid run id) are
-`400 {"error":"…"}`, unknown services/secrets/runs are `404 {"error":"…"}`, and
-unexpected failures are `500 {"error":"internal server error"}`. Responses keep
+pretty-printed backup text as a JSON string). Validation/client errors and
+malformed args/JSON (including a redeploy with no deploy history or an invalid
+run id) are `400 {"error":"…"}`, unknown services/secrets/runs are
+`404 {"error":"…"}`, and unexpected failures are
+`500 {"error":"internal server error"}`. Responses keep
 `cache-control: no-store`.
 
 | Path | Behavior |
@@ -215,7 +230,7 @@ unexpected failures are `500 {"error":"internal server error"}`. Responses keep
 | `secrets.backup` | Canonical pretty-printed plaintext JSON backup text. |
 | `secrets.restore(jsonText)` | Validate and merge backup text; returns `{ restored, view }`. |
 
-**Security warning:** `/api/graph` is deliberately **unauthenticated** in the
+**Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
 controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
 `/api/secrets`, it does not check the bearer token because it is meant to run
 behind an authenticating reverse proxy. Do not expose it directly to the
@@ -223,11 +238,12 @@ internet: it can trigger a redeploy of the last stored package (which may roll
 or update live services), delete services, read persisted deploy logs (which
 may contain deployment output or sensitive information and are stored under
 `DEPLOYER_DATA_DIR/runs`), and view/change secrets, and `secrets.backup`
-returns plaintext secret values. The existing REST endpoints keep requiring
-`Authorization: Bearer $DEPLOYER_TOKEN` and are unchanged. Keep the controller
-on loopback/host-only access and let the proxy enforce authentication for both
-the static app and `/api/graph`; continue to restrict the other `/api/*` routes
-to trusted callers.
+returns plaintext secret values. The mutation-only `POST`/`405` transport rules
+prevent GET requests from changing state, but they are not authentication. The
+existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
+and are unchanged. Keep the controller on loopback/host-only access and let the
+proxy enforce authentication for both the static app and `/api/graph/*`;
+continue to restrict the other `/api/*` routes to trusted callers.
 
 ## Deploying
 
@@ -323,7 +339,7 @@ line. The same stale-record repair happens when a running record is read outside
 an active process. Existing run directories are never deleted or rewritten
 except for their status metadata, and the controller does not prune old runs.
 Logs may contain deployment output or sensitive values; protect the data
-directory and `/api/graph` accordingly.
+directory and `/api/graph/*` accordingly.
 
 ## Services
 
@@ -712,7 +728,7 @@ fallback (so `/deploys`, `/services`, and `/secrets` deep links work),
 immutable caching for hashed `/assets`, and `no-cache` for `index.html`. It
 contains no authentication
 and no API proxy: put your authenticating reverse proxy in front of it and route
-same-origin `POST /api/graph` to the controller (see
+same-origin `/api/graph/*` to the controller (see
 [Management web app](#management-web-app)). The controller stays bound to
 `127.0.0.1:8787` on the host; bootstrap creates the internal attachable
 `deployer-api` overlay and attaches the controller so a Swarm reverse proxy

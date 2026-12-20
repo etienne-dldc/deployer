@@ -8,13 +8,15 @@ import type {
   PublicServiceSummary,
 } from "@dldc/deployer-api";
 import {
+  createBuiltins,
   createEngine,
-  fn,
   parse,
   type TEngine,
   type TGraphOf,
   type TResolver,
 } from "@dldc/ts-api/server";
+import { webBuiltins } from "@dldc/ts-api/transports/web/builtins";
+import { mutationResolver, queryResolver } from "@dldc/ts-api/transports/web/resolvers";
 import type { DeployRunStore } from "./pipeline/runs.ts";
 import { SecretValidationError } from "./secrets/errors.ts";
 import type { SecretsStore } from "./secrets/store.ts";
@@ -56,7 +58,7 @@ export interface PublicGraphEngine {
 const PUBLIC_SCHEMA_CANDIDATES = ["./public.ts", "../../api/src/public.ts"];
 
 /**
- * Build the public management engine used by `POST /api/graph`.
+ * Build the public management engine used by `/api/graph/*`.
  *
  * The REST endpoints and this engine share the same helpers below so both
  * surfaces keep identical sorting, validation, not-found and obsolete-mark
@@ -69,33 +71,35 @@ export function createPublicGraphEngine(
   redeploy: PublicRedeployHandler,
   runs: DeployRunStore,
 ): PublicGraphEngine {
-  const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource());
+  const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
+    builtins: createBuiltins({ ...webBuiltins }),
+  });
   const resolvers: TResolver[] = [
-    fn(graph.PublicGraph.services.list, () => listServiceSummaries(services, obsolete)),
-    fn(graph.PublicGraph.services.remove, (_context, [name]) =>
+    queryResolver(graph.PublicGraph.services.list, () => listServiceSummaries(services, obsolete)),
+    mutationResolver(graph.PublicGraph.services.remove, (_context, [name]) =>
       removeService(services, obsolete, name),
     ),
-    fn(graph.PublicGraph.deploys.list, () => runs.list()),
-    fn(graph.PublicGraph.deploys.get, (_context, [runId]) => runs.get(runId)),
-    fn(graph.PublicGraph.redeploy.last, () => redeploy()),
-    fn(graph.PublicGraph.secrets.view, () => secrets.view()),
-    fn(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>
+    queryResolver(graph.PublicGraph.deploys.list, () => runs.list()),
+    queryResolver(graph.PublicGraph.deploys.get, (_context, [runId]) => runs.get(runId)),
+    mutationResolver(graph.PublicGraph.redeploy.last, () => redeploy()),
+    queryResolver(graph.PublicGraph.secrets.view, () => secrets.view()),
+    mutationResolver(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>
       secrets.setValue(group, name, value),
     ),
-    fn(graph.PublicGraph.secrets.deleteValue, (_context, [group, name]) =>
+    mutationResolver(graph.PublicGraph.secrets.deleteValue, (_context, [group, name]) =>
       secrets.deleteValue(group, name),
     ),
-    fn(graph.PublicGraph.secrets.generateValue, (_context, [group, name]) =>
+    mutationResolver(graph.PublicGraph.secrets.generateValue, (_context, [group, name]) =>
       secrets.generateValue(group, name),
     ),
-    fn(graph.PublicGraph.secrets.setGroup, (_context, [group, values]) =>
+    mutationResolver(graph.PublicGraph.secrets.setGroup, (_context, [group, values]) =>
       secrets.setGroup(group, valuesToRecord(values)),
     ),
-    fn(graph.PublicGraph.secrets.backup, async () => {
+    queryResolver(graph.PublicGraph.secrets.backup, async () => {
       const backup = await secrets.backup();
       return `${JSON.stringify(backup, null, 2)}\n`;
     }),
-    fn(graph.PublicGraph.secrets.restore, (_context, [jsonText]) =>
+    mutationResolver(graph.PublicGraph.secrets.restore, (_context, [jsonText]) =>
       secrets.restore(parseBackupText(jsonText)),
     ),
   ];

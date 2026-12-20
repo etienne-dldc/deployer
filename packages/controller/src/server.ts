@@ -1,6 +1,6 @@
 import { createAdaptorServer } from "@hono/node-server";
 import { GraphClientErreur, type TEngine } from "@dldc/ts-api/server";
-import { parseBody } from "@dldc/ts-api/transports/http/server";
+import { handleWeb } from "@dldc/ts-api/transports/web/server";
 import { Hono, type Context } from "hono";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -87,48 +87,19 @@ export function createApp(
 
   app.get("/status", (context) => context.text("ok"));
 
-  // Deliberately unauthenticated: `POST /api/graph` is the management UI
-  // backend and must only be exposed through an authenticating reverse proxy.
-  // Every other `/api/*` route remains bearer-authenticated.
-  app.post("/api/graph", async (context) => {
+  // Deliberately unauthenticated: `/api/graph/*` is the management UI backend
+  // and must only be exposed through an authenticating reverse proxy. Every
+  // other `/api/*` route remains bearer-authenticated.
+  const graphHandler = async (context: Context): Promise<Response> => {
+    const pathname = new URL(context.req.url).pathname;
+    if (pathname === "/api/graph" || pathname === "/api/graph/") {
+      return context.json({ error: "not found" }, 404);
+    }
     const engine = requirePublicGraphEngine();
-
-    let rawBody: unknown;
-    try {
-      rawBody = await context.req.json();
-    } catch {
-      return context.json({ error: "request body must be valid JSON" }, 400);
-    }
-
-    let query;
-    try {
-      query = parseBody(rawBody);
-    } catch (error) {
-      return context.json({ error: errorMessage(error) }, 400);
-    }
-
-    try {
-      const result = await engine.run(query);
-      return context.json(result as never);
-    } catch (error) {
-      if (
-        error instanceof SecretValidationError ||
-        error instanceof NoDeployHistoryError ||
-        error instanceof InvalidDeployRunIdError ||
-        GraphClientErreur.has(error)
-      ) {
-        return context.json({ error: errorMessage(error) }, 400);
-      }
-      if (
-        error instanceof SecretNotFoundError ||
-        error instanceof ServiceNotFoundError ||
-        error instanceof DeployRunNotFoundError
-      ) {
-        return context.json({ error: errorMessage(error) }, 404);
-      }
-      throw error;
-    }
-  });
+    return await handleGraphRequest(engine, context.req.raw);
+  };
+  app.get("/api/graph/*", graphHandler);
+  app.post("/api/graph/*", graphHandler);
 
   app.post("/api/apply", async (context) => {
     if (!authorized(context)) {
@@ -324,6 +295,114 @@ function asObject(value: unknown, label: string): Record<string, unknown> {
     throw new SecretValidationError(`${label} must be a JSON object`);
   }
   return value;
+}
+
+interface GraphFailure {
+  status: number;
+  message: string;
+}
+
+/**
+ * Run one ts-api web transport request while preserving the controller's
+ * existing domain error mapping and `{ error }` response shape.
+ *
+ * `handleWeb` handles transport-level errors (malformed JSON/args, method
+ * constraints) itself and maps thrown errors through `GraphClientErreur` vs
+ * generic 500 `{ message }`. Recording failures inside `engine.run` lets us
+ * rewrite them to the controller's historical status/body without leaking
+ * unexpected server errors.
+ */
+async function handleGraphRequest(engine: TEngine, request: Request): Promise<Response> {
+  let failure: GraphFailure | undefined;
+
+  const recordingEngine: TEngine = {
+    graph: engine.graph,
+    async run(query, extendsCtx) {
+      try {
+        return await engine.run(query, extendsCtx);
+      } catch (error) {
+        failure = mapGraphFailure(error);
+        throw error;
+      }
+    },
+    runIterable(query, extendsCtx) {
+      try {
+        const iterable = engine.runIterable(query, extendsCtx);
+        return recordIterableFailure(iterable);
+      } catch (error) {
+        failure = mapGraphFailure(error);
+        throw error;
+      }
+    },
+  };
+
+  function recordIterableFailure(iterable: AsyncIterable<unknown>): AsyncIterable<unknown> {
+    return (async function* () {
+      try {
+        yield* iterable;
+      } catch (error) {
+        failure = mapGraphFailure(error);
+        throw error;
+      }
+    })();
+  }
+
+  const response = await handleWeb(recordingEngine, request, { basePath: "/api/graph" });
+  return await rewriteGraphResponse(response, failure);
+}
+
+function mapGraphFailure(error: unknown): GraphFailure {
+  if (
+    error instanceof SecretValidationError ||
+    error instanceof NoDeployHistoryError ||
+    error instanceof InvalidDeployRunIdError ||
+    GraphClientErreur.has(error)
+  ) {
+    return { status: 400, message: errorMessage(error) };
+  }
+  if (
+    error instanceof SecretNotFoundError ||
+    error instanceof ServiceNotFoundError ||
+    error instanceof DeployRunNotFoundError
+  ) {
+    return { status: 404, message: errorMessage(error) };
+  }
+  console.error(error);
+  return { status: 500, message: "internal server error" };
+}
+
+async function rewriteGraphResponse(
+  response: Response,
+  failure: GraphFailure | undefined,
+): Promise<Response> {
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "no-store");
+
+  if (failure !== undefined) {
+    return Response.json({ error: failure.message }, { status: failure.status, headers });
+  }
+  if (response.ok) {
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  let message = `request failed with status ${String(response.status)}`;
+  try {
+    const payload = (await response.json()) as unknown;
+    if (isPlainRecord(payload)) {
+      if (typeof payload.message === "string" && payload.message.trim() !== "") {
+        message = payload.message;
+      } else if (typeof payload.error === "string" && payload.error.trim() !== "") {
+        message = payload.error;
+      }
+    }
+  } catch {
+    // Keep the status-based fallback when the error body is not JSON.
+  }
+  return Response.json({ error: message }, { status: response.status, headers });
 }
 
 function errorMessage(error: unknown): string {

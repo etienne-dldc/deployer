@@ -114,15 +114,37 @@ async function startGraphServer(
   };
 }
 
-async function graph(
+function graphEndpoint(baseUrl: string, path: string[]): string {
+  return `${baseUrl}/api/graph/${path.map(encodeURIComponent).join(".")}`;
+}
+
+function encodeQueryArgs(args: readonly string[]): string {
+  if (args.length === 0) return "";
+  // Tests only pass plain string arguments to GET queries; JsonURL AQF encodes
+  // an array as a parenthesized comma-separated list.
+  return `?(${args.map((arg) => encodeURIComponent(arg)).join(",")})`;
+}
+
+async function graphQuery(
+  baseUrl: string,
+  path: string[],
+  args: readonly string[] = [],
+): Promise<{ status: number; headers: Headers; body: any }> {
+  const response = await fetch(`${graphEndpoint(baseUrl, path)}${encodeQueryArgs(args)}`, {
+    method: "GET",
+  });
+  return { status: response.status, headers: response.headers, body: await response.json() };
+}
+
+async function graphMutation(
   baseUrl: string,
   path: string[],
   args: unknown[] = [],
 ): Promise<{ status: number; headers: Headers; body: any }> {
-  const response = await fetch(`${baseUrl}/api/graph`, {
+  const response = await fetch(graphEndpoint(baseUrl, path), {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path, args }),
+    body: JSON.stringify(args),
   });
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
@@ -142,7 +164,7 @@ afterEach(async () => {
   );
 });
 
-describe("POST /api/graph", () => {
+describe("/api/graph/* web transport", () => {
   it("serves unauthenticated service summaries and removes services", async () => {
     const { baseUrl, fake, obsolete } = await startGraphServer({
       services: [
@@ -152,7 +174,7 @@ describe("POST /api/graph", () => {
       obsolete: ["old-site", "kept"],
     });
 
-    const listed = await graph(baseUrl, ["PublicGraph", "services", "list"]);
+    const listed = await graphQuery(baseUrl, ["PublicGraph", "services", "list"]);
     expect(listed.status).toBe(200);
     expect(listed.headers.get("cache-control")).toBe("no-store");
     expect(listed.body).toEqual([
@@ -160,13 +182,17 @@ describe("POST /api/graph", () => {
       { name: "old-site", image: "nginx:1.27", replicas: 2, toDelete: true },
     ]);
 
-    const removed = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["old-site"]);
+    const removed = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "services", "remove"],
+      ["old-site"],
+    );
     expect(removed.status).toBe(200);
     expect(removed.body).toEqual({ name: "old-site", deleted: true });
     expect(fake.services.has("old-site")).toBe(false);
     await expect(obsolete.read()).resolves.toEqual(["kept"]);
 
-    const missing = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["ghost"]);
+    const missing = await graphMutation(baseUrl, ["PublicGraph", "services", "remove"], ["ghost"]);
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: 'service "ghost" not found' });
   });
@@ -194,7 +220,7 @@ describe("POST /api/graph", () => {
     newer.append("newer line 2\n");
     await newer.finish({ status: "success" });
 
-    const listed = await graph(baseUrl, ["PublicGraph", "deploys", "list"]);
+    const listed = await graphQuery(baseUrl, ["PublicGraph", "deploys", "list"]);
     expect(listed.status).toBe(200);
     expect(listed.headers.get("cache-control")).toBe("no-store");
     expect(listed.body).toEqual([
@@ -217,7 +243,7 @@ describe("POST /api/graph", () => {
     ]);
     expect(listed.body[0]).not.toHaveProperty("logs");
 
-    const detail = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [newerId]);
+    const detail = await graphQuery(baseUrl, ["PublicGraph", "deploys", "get"], [newerId]);
     expect(detail.status).toBe(200);
     expect(detail.headers.get("cache-control")).toBe("no-store");
     expect(detail.body).toEqual({
@@ -230,7 +256,7 @@ describe("POST /api/graph", () => {
       logs: "newer line 1\nnewer line 2\n",
     });
 
-    const olderDetail = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [olderId]);
+    const olderDetail = await graphQuery(baseUrl, ["PublicGraph", "deploys", "get"], [olderId]);
     expect(olderDetail.status).toBe(200);
     expect(olderDetail.body).toMatchObject({ status: "failed", logs: "older line\n" });
   });
@@ -239,11 +265,11 @@ describe("POST /api/graph", () => {
     const { baseUrl } = await startGraphServer();
     const unknown = randomUUID();
 
-    const missing = await graph(baseUrl, ["PublicGraph", "deploys", "get"], [unknown]);
+    const missing = await graphQuery(baseUrl, ["PublicGraph", "deploys", "get"], [unknown]);
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: `deploy run "${unknown}" not found` });
 
-    const traversal = await graph(baseUrl, ["PublicGraph", "deploys", "get"], ["../escape"]);
+    const traversal = await graphQuery(baseUrl, ["PublicGraph", "deploys", "get"], ["../escape"]);
     expect(traversal.status).toBe(400);
     expect(traversal.body).toMatchObject({ error: expect.stringMatching(/invalid deploy run id/) });
   });
@@ -258,11 +284,45 @@ describe("POST /api/graph", () => {
     const redeploy = vi.fn(async (): Promise<PublicDeployResult> => result);
     const { baseUrl } = await startGraphServer({ redeploy });
 
-    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    const response = await graphMutation(baseUrl, ["PublicGraph", "redeploy", "last"]);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.body).toEqual(result);
     expect(redeploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects GET on mutations with 405 without running or mutating state", async () => {
+    const redeploy = vi.fn(async (): Promise<PublicDeployResult> => successRedeploy());
+    const { baseUrl, fake, obsolete } = await startGraphServer({
+      services: [serviceState("old-site", { image: "nginx:1.27", replicas: 1 })],
+      obsolete: ["old-site"],
+      redeploy,
+    });
+
+    const removeResponse = await fetch(
+      `${graphEndpoint(baseUrl, ["PublicGraph", "services", "remove"])}${encodeQueryArgs([
+        "old-site",
+      ])}`,
+      { method: "GET" },
+    );
+    expect(removeResponse.status).toBe(405);
+    expect(removeResponse.headers.get("cache-control")).toBe("no-store");
+    await expect(removeResponse.json()).resolves.toEqual({
+      error: "MutationResult endpoints only accept POST requests",
+    });
+    expect(fake.services.has("old-site")).toBe(true);
+    expect(fake.removed).toEqual([]);
+    await expect(obsolete.read()).resolves.toEqual(["old-site"]);
+
+    const redeployResponse = await fetch(
+      graphEndpoint(baseUrl, ["PublicGraph", "redeploy", "last"]),
+      { method: "GET" },
+    );
+    expect(redeployResponse.status).toBe(405);
+    await expect(redeployResponse.json()).resolves.toEqual({
+      error: "MutationResult endpoints only accept POST requests",
+    });
+    expect(redeploy).not.toHaveBeenCalled();
   });
 
   it("returns failed redeploy results with their existing status and logs", async () => {
@@ -274,7 +334,7 @@ describe("POST /api/graph", () => {
     };
     const { baseUrl } = await startGraphServer({ redeploy: async () => result });
 
-    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    const response = await graphMutation(baseUrl, ["PublicGraph", "redeploy", "last"]);
     expect(response.status).toBe(200);
     expect(response.body).toEqual(result);
   });
@@ -286,7 +346,7 @@ describe("POST /api/graph", () => {
       },
     });
 
-    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    const response = await graphMutation(baseUrl, ["PublicGraph", "redeploy", "last"]);
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: "no deploy history to redeploy" });
   });
@@ -304,7 +364,7 @@ describe("POST /api/graph", () => {
       },
     });
 
-    const initial = await graph(baseUrl, ["PublicGraph", "secrets", "view"]);
+    const initial = await graphQuery(baseUrl, ["PublicGraph", "secrets", "view"]);
     expect(initial.status).toBe(200);
     expect(initial.body.missing).toEqual([]);
     const appGroup = initial.body.groups.find((group: { name: string }) => group.name === "app");
@@ -314,7 +374,7 @@ describe("POST /api/graph", () => {
     });
     expect(JSON.stringify(initial.body)).not.toContain("SET_SECRET_VALUE");
 
-    const set = await graph(
+    const set = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "setValue"],
       ["app", "SECRET", "SET_SECRET_VALUE"],
@@ -323,10 +383,10 @@ describe("POST /api/graph", () => {
     expect(set.body).toMatchObject({ name: "SECRET", status: "set" });
     expect(set.body).not.toHaveProperty("value");
 
-    const view = await graph(baseUrl, ["PublicGraph", "secrets", "view"]);
+    const view = await graphQuery(baseUrl, ["PublicGraph", "secrets", "view"]);
     expect(JSON.stringify(view.body)).not.toContain("SET_SECRET_VALUE");
 
-    const deleted = await graph(
+    const deleted = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "deleteValue"],
       ["app", "SECRET"],
@@ -334,7 +394,7 @@ describe("POST /api/graph", () => {
     expect(deleted.status).toBe(200);
     expect(deleted.body).toMatchObject({ name: "SECRET", status: "missing" });
 
-    const generated = await graph(
+    const generated = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "generateValue"],
       ["app", "GEN"],
@@ -343,7 +403,7 @@ describe("POST /api/graph", () => {
     expect(generated.body).toMatchObject({ name: "GEN", status: "set" });
     expect(generated.body.value).toMatch(/^[A-Za-z0-9]{10}$/);
 
-    const bulk = await graph(
+    const bulk = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "setGroup"],
       [
@@ -387,7 +447,7 @@ describe("POST /api/graph", () => {
     await source.secrets.setValue("app", "SECRET", "plain-secret");
     await source.secrets.setValue("app", "NUMBER", "42");
 
-    const backup = await graph(source.baseUrl, ["PublicGraph", "secrets", "backup"]);
+    const backup = await graphQuery(source.baseUrl, ["PublicGraph", "secrets", "backup"]);
     expect(backup.status).toBe(200);
     expect(typeof backup.body).toBe("string");
     const expected = {
@@ -407,7 +467,7 @@ describe("POST /api/graph", () => {
     });
     await target.secrets.setValue("app", "EXTRA", "keep-me");
 
-    const restored = await graph(
+    const restored = await graphMutation(
       target.baseUrl,
       ["PublicGraph", "secrets", "restore"],
       [backup.body],
@@ -426,11 +486,15 @@ describe("POST /api/graph", () => {
       value: "keep-me",
     });
 
-    const invalid = await graph(target.baseUrl, ["PublicGraph", "secrets", "restore"], ["{"]);
+    const invalid = await graphMutation(
+      target.baseUrl,
+      ["PublicGraph", "secrets", "restore"],
+      ["{"],
+    );
     expect(invalid.status).toBe(400);
     expect(invalid.body).toEqual({ error: "secrets backup is not valid JSON" });
 
-    const invalidShape = await graph(
+    const invalidShape = await graphMutation(
       target.baseUrl,
       ["PublicGraph", "secrets", "restore"],
       [JSON.stringify({ version: 2, groups: {} })],
@@ -448,29 +512,39 @@ describe("POST /api/graph", () => {
       },
     });
 
-    const malformed = await fetch(`${baseUrl}/api/graph`, {
+    const malformed = await fetch(graphEndpoint(baseUrl, ["PublicGraph", "secrets", "setValue"]), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{",
     });
     expect(malformed.status).toBe(400);
-    await expect(malformed.json()).resolves.toEqual({
-      error: "request body must be valid JSON",
-    });
+    expect(malformed.headers.get("cache-control")).toBe("no-store");
+    await expect(malformed.json()).resolves.toEqual({ error: expect.any(String) });
 
-    const badShape = await fetch(`${baseUrl}/api/graph`, {
+    const badShape = await fetch(graphEndpoint(baseUrl, ["PublicGraph", "services", "list"]), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ path: "services.list", args: [] }),
     });
     expect(badShape.status).toBe(400);
-    await expect(badShape.json()).resolves.toMatchObject({ error: expect.any(String) });
+    await expect(badShape.json()).resolves.toEqual({
+      error: "Request body must be a JSON array of args",
+    });
 
-    const badArgs = await graph(baseUrl, ["PublicGraph", "secrets", "setValue"], ["app"]);
+    const badGetArgs = await fetch(
+      `${graphEndpoint(baseUrl, ["PublicGraph", "services", "list"])}?notanarray`,
+      { method: "GET" },
+    );
+    expect(badGetArgs.status).toBe(400);
+    await expect(badGetArgs.json()).resolves.toEqual({
+      error: "Query args in the URL must be an array",
+    });
+
+    const badArgs = await graphMutation(baseUrl, ["PublicGraph", "secrets", "setValue"], ["app"]);
     expect(badArgs.status).toBe(400);
     expect(badArgs.body).toMatchObject({ error: expect.any(String) });
 
-    const badValue = await graph(
+    const badValue = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "setValue"],
       ["app", "COUNT", "nope"],
@@ -478,7 +552,7 @@ describe("POST /api/graph", () => {
     expect(badValue.status).toBe(400);
     expect(badValue.body).toMatchObject({ error: expect.stringMatching(/number/) });
 
-    const notGenerate = await graph(
+    const notGenerate = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "generateValue"],
       ["app", "FIXED"],
@@ -486,7 +560,7 @@ describe("POST /api/graph", () => {
     expect(notGenerate.status).toBe(400);
     expect(notGenerate.body).toMatchObject({ error: expect.stringMatching(/generate/) });
 
-    const unknownName = await graph(
+    const unknownName = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "setValue"],
       ["app", "UNKNOWN", "x"],
@@ -496,7 +570,7 @@ describe("POST /api/graph", () => {
       error: 'secret "app/UNKNOWN" is not declared',
     });
 
-    const unknownGroup = await graph(
+    const unknownGroup = await graphMutation(
       baseUrl,
       ["PublicGraph", "secrets", "setGroup"],
       ["nope", [{ name: "A", value: "x" }]],
@@ -517,7 +591,7 @@ describe("POST /api/graph", () => {
         },
       });
 
-      const response = await graph(baseUrl, ["PublicGraph", "services", "list"]);
+      const response = await graphQuery(baseUrl, ["PublicGraph", "services", "list"]);
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ error: "internal server error" });
     } finally {

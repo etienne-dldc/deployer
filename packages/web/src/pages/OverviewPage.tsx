@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   describeError,
-  execute,
+  executeMutation,
   publicGraph,
   queryKeys,
   secretsViewQueryOptions,
@@ -38,7 +38,7 @@ export function OverviewPage() {
 
   const redeployMutation = useMutation({
     mutationFn: async () => {
-      const result = await execute(publicGraph.redeploy.last());
+      const result = await executeMutation(publicGraph.redeploy.last());
       if (result.status === "failed") {
         throw new Error(describeRedeployResult(result));
       }

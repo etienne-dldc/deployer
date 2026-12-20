@@ -1,18 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { ApiError, DEFAULT_GRAPH_ENDPOINT, execute, graph } from "./api.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, DEFAULT_GRAPH_ENDPOINT, executeMutation, executeQuery, graph } from "./api.ts";
 
 interface CapturedRequest {
-  input: string | URL | Request;
+  url: URL;
   init: RequestInit | undefined;
 }
 
-function mockFetch(handler: (init: RequestInit | undefined) => Response | Promise<Response>) {
+function mockFetch(
+  handler: (url: URL, init: RequestInit | undefined) => Response | Promise<Response>,
+) {
   const requests: CapturedRequest[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    requests.push({ input, init });
-    return await handler(init);
+    const raw =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(raw);
+    requests.push({ url, init });
+    return await handler(url, init);
   }) as typeof fetch;
-  return { fetchImpl, requests };
+  vi.stubGlobal("fetch", fetchImpl);
+  return { requests };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -22,66 +28,46 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("execute", () => {
-  it("posts the ts-api envelope to /api/graph with same-origin credentials and no auth", async () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("executeQuery / executeMutation", () => {
+  it("GETs short queries with the web transport using the endpoint override", async () => {
     const controller = new AbortController();
-    const { fetchImpl, requests } = mockFetch(() =>
+    const { requests } = mockFetch(() =>
       jsonResponse([{ name: "caddy", image: "caddy:2", replicas: 1, toDelete: false }]),
     );
+    const endpoint = "https://deployer.example.com/api/graph";
 
-    const result = await execute(graph.PublicGraph.services.list(), {
-      fetchImpl,
+    const result = await executeQuery(graph.PublicGraph.services.list(), {
+      endpoint,
       signal: controller.signal,
     });
 
     expect(result).toEqual([{ name: "caddy", image: "caddy:2", replicas: 1, toDelete: false }]);
     expect(requests).toHaveLength(1);
     const request = requests[0]!;
-    expect(request.input).toBe(DEFAULT_GRAPH_ENDPOINT);
-    expect(request.init?.method).toBe("POST");
+    expect(request.url.toString()).toBe(`${endpoint}/PublicGraph.services.list?()`);
+    expect(request.init?.method).toBe("GET");
     expect(request.init?.credentials).toBe("same-origin");
     expect(request.init?.signal).toBe(controller.signal);
     expect(request.init?.headers).toEqual({ "Content-Type": "application/json" });
-    const body = request.init?.body;
-    expect(typeof body).toBe("string");
-    expect(JSON.parse(body as string)).toEqual({
-      path: ["PublicGraph", "services", "list"],
-      args: [],
-    });
+    expect(request.init?.body).toBeUndefined();
   });
 
-  it("serializes arguments and returns raw string results", async () => {
-    const backupText = '{\n  "version": 1,\n  "groups": {}\n}\n';
-    const { fetchImpl, requests } = mockFetch(() => jsonResponse(backupText));
+  it("builds the default base URL from window.location.origin", async () => {
+    vi.stubGlobal("window", { location: { origin: "https://ui.example.com" } });
+    const { requests } = mockFetch(() => jsonResponse("backup text\n"));
 
-    const result = await execute(graph.PublicGraph.secrets.backup(), { fetchImpl });
-
-    expect(result).toBe(backupText);
-    expect(requests[0]?.init?.body).toBeDefined();
-  });
-
-  it("posts the redeploy.last envelope and preserves failed run results", async () => {
-    const result = {
-      runId: "run-2",
-      commit: null,
-      status: "failed",
-      logs: "redeploy failed\n",
-    } as const;
-    const { fetchImpl, requests } = mockFetch(() => jsonResponse(result));
-
-    await expect(execute(graph.PublicGraph.redeploy.last(), { fetchImpl })).resolves.toEqual(
-      result,
+    await expect(executeQuery(graph.PublicGraph.secrets.backup())).resolves.toBe("backup text\n");
+    expect(requests[0]?.url.toString()).toBe(
+      "https://ui.example.com/api/graph/PublicGraph.secrets.backup?()",
     );
-
-    const body = requests[0]?.init?.body;
-    expect(typeof body).toBe("string");
-    expect(JSON.parse(body as string)).toEqual({
-      path: ["PublicGraph", "redeploy", "last"],
-      args: [],
-    });
+    expect(DEFAULT_GRAPH_ENDPOINT).toBe("/api/graph");
   });
 
-  it("posts deploy list and run log envelopes", async () => {
+  it("sends deploy list and deploy log query paths with JsonURL args", async () => {
     const summaries = [
       {
         runId: "550e8400-e29b-41d4-a716-446655440000",
@@ -94,13 +80,10 @@ describe("execute", () => {
     ] as const;
     const listMock = mockFetch(() => jsonResponse(summaries));
 
-    await expect(
-      execute(graph.PublicGraph.deploys.list(), { fetchImpl: listMock.fetchImpl }),
-    ).resolves.toEqual(summaries);
-    expect(JSON.parse(listMock.requests[0]?.init?.body as string)).toEqual({
-      path: ["PublicGraph", "deploys", "list"],
-      args: [],
-    });
+    await expect(executeQuery(graph.PublicGraph.deploys.list())).resolves.toEqual(summaries);
+    expect(listMock.requests[0]?.url.toString()).toBe(
+      "http://localhost/api/graph/PublicGraph.deploys.list?()",
+    );
 
     const run = {
       ...summaries[0],
@@ -110,37 +93,68 @@ describe("execute", () => {
     } as const;
     const getMock = mockFetch(() => jsonResponse(run));
 
+    await expect(executeQuery(graph.PublicGraph.deploys.get(summaries[0].runId))).resolves.toEqual(
+      run,
+    );
+    const getRequest = getMock.requests[0]!;
+    expect(getRequest.url.pathname).toBe("/api/graph/PublicGraph.deploys.get");
+    expect(getRequest.url.search).toBe(`?(${summaries[0].runId})`);
+    expect(getRequest.init?.method).toBe("GET");
+  });
+
+  it("POSTs mutations with the args array and preserves failed run results", async () => {
+    const result = {
+      runId: "run-2",
+      commit: null,
+      status: "failed",
+      logs: "redeploy failed\n",
+    } as const;
+    const { requests } = mockFetch(() => jsonResponse(result));
+
     await expect(
-      execute(graph.PublicGraph.deploys.get(summaries[0].runId), {
-        fetchImpl: getMock.fetchImpl,
+      executeMutation(graph.PublicGraph.redeploy.last(), {
+        endpoint: "http://127.0.0.1:8787/api/graph",
       }),
-    ).resolves.toEqual(run);
-    expect(JSON.parse(getMock.requests[0]?.init?.body as string)).toEqual({
-      path: ["PublicGraph", "deploys", "get"],
-      args: [summaries[0].runId],
-    });
+    ).resolves.toEqual(result);
+
+    const request = requests[0]!;
+    expect(request.url.toString()).toBe(
+      "http://127.0.0.1:8787/api/graph/PublicGraph.redeploy.last",
+    );
+    expect(request.init?.method).toBe("POST");
+    expect(request.init?.credentials).toBe("same-origin");
+    expect(request.init?.headers).toEqual({ "Content-Type": "application/json" });
+    expect(JSON.parse(request.init?.body as string)).toEqual([]);
   });
 
-  it("normalizes JSON error responses into ApiError", async () => {
-    const { fetchImpl } = mockFetch(() =>
-      jsonResponse({ error: 'service "ghost" not found' }, 404),
-    );
+  it("POSTs mutation arguments as the raw args array", async () => {
+    const { requests } = mockFetch(() => jsonResponse({ name: "old-site", deleted: true }));
 
-    await expect(
-      execute(graph.PublicGraph.services.remove("ghost"), { fetchImpl }),
-    ).rejects.toMatchObject({
-      name: "ApiError",
-      message: 'service "ghost" not found',
-      status: 404,
+    await expect(executeMutation(graph.PublicGraph.services.remove("old-site"))).resolves.toEqual({
+      name: "old-site",
+      deleted: true,
     });
+
+    const request = requests[0]!;
+    expect(request.url.pathname).toBe("/api/graph/PublicGraph.services.remove");
+    expect(request.init?.method).toBe("POST");
+    expect(JSON.parse(request.init?.body as string)).toEqual(["old-site"]);
   });
 
-  it("handles non-JSON error responses with a status-based message", async () => {
-    const { fetchImpl } = mockFetch(
-      () => new Response("Bad gateway", { status: 502, statusText: "Bad Gateway" }),
+  it("normalizes HTTP errors into ApiError with the extracted status", async () => {
+    mockFetch(() => jsonResponse({ error: 'service "ghost" not found' }, 404));
+
+    await expect(executeMutation(graph.PublicGraph.services.remove("ghost"))).rejects.toMatchObject(
+      {
+        name: "ApiError",
+        message: "Request failed with status 404.",
+        status: 404,
+      },
     );
 
-    const error = await execute(graph.PublicGraph.services.list(), { fetchImpl }).catch(
+    mockFetch(() => new Response("Bad gateway", { status: 502, statusText: "Bad Gateway" }));
+
+    const error = await executeQuery(graph.PublicGraph.services.list()).catch(
       (caught: unknown) => caught,
     );
 
@@ -149,37 +163,31 @@ describe("execute", () => {
     expect((error as ApiError).message).toContain("502");
   });
 
-  it("rejects successful non-JSON and empty responses", async () => {
-    const nonJson = mockFetch(() => new Response("<html>proxy error</html>", { status: 200 }));
-    await expect(
-      execute(graph.PublicGraph.services.list(), { fetchImpl: nonJson.fetchImpl }),
-    ).rejects.toThrow(/not valid JSON/);
+  it("normalizes successful non-JSON and empty responses into ApiError", async () => {
+    mockFetch(() => new Response("<html>proxy error</html>", { status: 200 }));
+    await expect(executeQuery(graph.PublicGraph.services.list())).rejects.toThrow(/not valid JSON/);
 
-    const empty = mockFetch(() => new Response("", { status: 200 }));
-    await expect(
-      execute(graph.PublicGraph.services.list(), { fetchImpl: empty.fetchImpl }),
-    ).rejects.toThrow(/empty response/);
+    mockFetch(() => new Response("", { status: 200 }));
+    await expect(executeQuery(graph.PublicGraph.services.list())).rejects.toThrow(/not valid JSON/);
   });
 
   it("normalizes network failures but propagates aborts", async () => {
-    const network = mockFetch(() => {
+    vi.stubGlobal("fetch", async () => {
       throw new TypeError("Failed to fetch");
     });
-    await expect(
-      execute(graph.PublicGraph.services.list(), { fetchImpl: network.fetchImpl }),
-    ).rejects.toMatchObject({
+    await expect(executeQuery(graph.PublicGraph.services.list())).rejects.toMatchObject({
       name: "ApiError",
       message: expect.stringMatching(/Could not reach/),
       status: null,
     });
 
     const abort = new DOMException("The operation was aborted", "AbortError");
-    const aborted = mockFetch(() => {
+    vi.stubGlobal("fetch", async () => {
       throw abort;
     });
-    const caught = await execute(graph.PublicGraph.services.list(), {
-      fetchImpl: aborted.fetchImpl,
-    }).catch((error: unknown) => error);
+    const caught = await executeQuery(graph.PublicGraph.services.list()).catch(
+      (error: unknown) => error,
+    );
     expect(caught).toBe(abort);
   });
 });

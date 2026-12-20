@@ -14,7 +14,7 @@ import type { PublicServiceSummary } from "@dldc/deployer-api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   describeError,
-  execute,
+  executeMutation,
   publicGraph,
   queryKeys,
   servicesListQueryOptions,
@@ -34,7 +34,7 @@ export function ServicesPage() {
 
   const servicesQuery = useQuery(servicesListQueryOptions);
   const removeService = useMutation({
-    mutationFn: (name: string) => execute(publicGraph.services.remove(name)),
+    mutationFn: (name: string) => executeMutation(publicGraph.services.remove(name)),
     onSuccess: async (_result, name) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.services });
       setPendingRemoval(null);

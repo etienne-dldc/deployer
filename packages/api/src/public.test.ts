@@ -1,12 +1,21 @@
 import { readFile } from "node:fs/promises";
-import { extractApi, parse } from "@dldc/ts-api/server";
+import {
+  createBuiltins,
+  extractApi,
+  getEndpointResponseStructure,
+  parse,
+} from "@dldc/ts-api/server";
+import { webBuiltins } from "@dldc/ts-api/transports/web/builtins";
+import { webKindFromStructure } from "@dldc/ts-api/transports/web/types";
 import { describe, expect, it } from "vitest";
 import type { PublicGraph } from "./public.ts";
 
 describe("PublicGraph", () => {
-  it("is a valid ts-api schema", async () => {
+  it("is a valid ts-api schema with web transport markers", async () => {
     const source = await readFile(new URL("./public.ts", import.meta.url), "utf8");
-    const graph = parse<{ PublicGraph: PublicGraph }>(source);
+    const graph = parse<{ PublicGraph: PublicGraph }>(source, {
+      builtins: createBuiltins({ ...webBuiltins }),
+    });
 
     expect(graph.PublicGraph.services.list).toBeDefined();
     expect(graph.PublicGraph.services.remove).toBeDefined();
@@ -20,6 +29,21 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.secrets.setGroup).toBeDefined();
     expect(graph.PublicGraph.secrets.backup).toBeDefined();
     expect(graph.PublicGraph.secrets.restore).toBeDefined();
+
+    const kindOf = (path: string[]) =>
+      webKindFromStructure(getEndpointResponseStructure(graph, ["PublicGraph", ...path]));
+    expect(kindOf(["services", "list"])).toBe("query");
+    expect(kindOf(["services", "remove"])).toBe("mutation");
+    expect(kindOf(["deploys", "list"])).toBe("query");
+    expect(kindOf(["deploys", "get"])).toBe("query");
+    expect(kindOf(["redeploy", "last"])).toBe("mutation");
+    expect(kindOf(["secrets", "view"])).toBe("query");
+    expect(kindOf(["secrets", "setValue"])).toBe("mutation");
+    expect(kindOf(["secrets", "deleteValue"])).toBe("mutation");
+    expect(kindOf(["secrets", "generateValue"])).toBe("mutation");
+    expect(kindOf(["secrets", "setGroup"])).toBe("mutation");
+    expect(kindOf(["secrets", "backup"])).toBe("query");
+    expect(kindOf(["secrets", "restore"])).toBe("mutation");
 
     const api = extractApi(graph, ["PublicGraph"]);
     expect(api.entries.map((entry) => entry.name)).toEqual(["PublicGraph"]);

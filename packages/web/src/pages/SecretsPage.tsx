@@ -12,7 +12,14 @@ import {
 } from "@astryxdesign/core";
 import type { PublicSecretGroup, PublicSecretVariable } from "@dldc/deployer-api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { describeError, execute, publicGraph, queryKeys, secretsViewQueryOptions } from "../api.ts";
+import {
+  describeError,
+  executeMutation,
+  executeQuery,
+  publicGraph,
+  queryKeys,
+  secretsViewQueryOptions,
+} from "../api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { ErrorNotice, LiveFeedback } from "../components/Feedback.tsx";
 import { SecretStatusBadge } from "../components/SecretStatusBadge.tsx";
@@ -63,7 +70,7 @@ export function SecretsPage() {
 
   const setValueMutation = useMutation({
     mutationFn: (input: { group: string; name: string; value: string }) =>
-      execute(publicGraph.secrets.setValue(input.group, input.name, input.value)),
+      executeMutation(publicGraph.secrets.setValue(input.group, input.name, input.value)),
     onSuccess: async () => {
       await invalidateSecrets();
     },
@@ -71,7 +78,7 @@ export function SecretsPage() {
 
   const deleteValueMutation = useMutation({
     mutationFn: (input: { group: string; name: string }) =>
-      execute(publicGraph.secrets.deleteValue(input.group, input.name)),
+      executeMutation(publicGraph.secrets.deleteValue(input.group, input.name)),
     onSuccess: async () => {
       await invalidateSecrets();
     },
@@ -79,18 +86,18 @@ export function SecretsPage() {
 
   const generateValueMutation = useMutation({
     mutationFn: (input: { group: string; name: string }) =>
-      execute(publicGraph.secrets.generateValue(input.group, input.name)),
+      executeMutation(publicGraph.secrets.generateValue(input.group, input.name)),
     onSuccess: async () => {
       await invalidateSecrets();
     },
   });
 
   const backupMutation = useMutation({
-    mutationFn: () => execute(publicGraph.secrets.backup()),
+    mutationFn: () => executeQuery(publicGraph.secrets.backup()),
   });
 
   const restoreMutation = useMutation({
-    mutationFn: (jsonText: string) => execute(publicGraph.secrets.restore(jsonText)),
+    mutationFn: (jsonText: string) => executeMutation(publicGraph.secrets.restore(jsonText)),
     onSuccess: async () => {
       await invalidateSecrets();
     },

@@ -253,10 +253,10 @@ describe("controller server", () => {
       return { runId: "run-graph", commit: "abcdef", status: "success", logs: "redeployed\n" };
     });
 
-    const response = await fetch(`${baseUrl}/api/graph`, {
+    const response = await fetch(`${baseUrl}/api/graph/PublicGraph.redeploy.last`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: ["PublicGraph", "redeploy", "last"], args: [] }),
+      body: "[]",
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -269,14 +269,47 @@ describe("controller server", () => {
     expect(received).toEqual({});
   });
 
+  it("serves unauthenticated GET graph queries through the lazy engine fallback", async () => {
+    const { baseUrl } = await startServicesServer({
+      services: [serviceState("caddy", { image: "caddy:2", replicas: 1 })],
+    });
+
+    const response = await fetch(`${baseUrl}/api/graph/PublicGraph.services.list`, {
+      method: "GET",
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual([
+      { name: "caddy", image: "caddy:2", replicas: 1, toDelete: false },
+    ]);
+  });
+
+  it("rejects GET on graph mutations and keeps /api/graph itself at 404", async () => {
+    let redeployed = false;
+    const baseUrl = await startServer(success, async () => {
+      redeployed = true;
+      return { runId: "run-graph", commit: "abcdef", status: "success", logs: "" };
+    });
+
+    const mutation = await fetch(`${baseUrl}/api/graph/PublicGraph.redeploy.last`, {
+      method: "GET",
+    });
+    expect(mutation.status).toBe(405);
+    expect(redeployed).toBe(false);
+    await expect(mutation.json()).resolves.toEqual({
+      error: "MutationResult endpoints only accept POST requests",
+    });
+
+    const graph = await fetch(`${baseUrl}/api/graph`, { method: "GET" });
+    expect(graph.status).toBe(404);
+  });
+
   it("returns 404 for every other route", async () => {
     const baseUrl = await startServer();
     const response = await fetch(`${baseUrl}/api/unknown`, { method: "POST" });
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: "not found" });
-    const graph = await fetch(`${baseUrl}/api/graph`, { method: "GET" });
-    expect(graph.status).toBe(404);
     const root = await fetch(`${baseUrl}/`);
     expect(root.status).toBe(404);
     await expect(root.json()).resolves.toEqual({ error: "not found" });
