@@ -133,11 +133,12 @@ pnpm build:web                            # writes packages/web/dist
 pnpm --filter @dldc/deployer-web preview  # local preview, proxies /api
 ```
 
-The controller image does not serve the SPA. Deploy `packages/web/dist` behind
-the same reverse proxy that authenticates the UI and forwards `POST /api/graph`
-to the controller (default `http://127.0.0.1:8787`). The app uses root-relative
-URLs and a client-side router, so serve `index.html` as the fallback for
-unknown paths. Example nginx site:
+The controller image does not serve the SPA. Deploy `packages/web/dist` (or
+the `ghcr.io/etienne-dldc/deployer-web` image built from it) behind the same
+reverse proxy that authenticates the UI and forwards `POST /api/graph` to the
+controller (default `http://127.0.0.1:8787`). The app uses root-relative URLs
+and a client-side router, so serve `index.html` as the fallback for unknown
+paths. Example nginx site:
 
 ```nginx
 server {
@@ -634,18 +635,27 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)).
 
 ## Docker
 
-The `Docker` workflow publishes both images to GHCR with the same tag
+The `Docker` workflow publishes three images to GHCR with the same tag
 conventions (`main`, `latest` on the default branch, and semver tags on `v*`):
 
 - controller: `ghcr.io/etienne-dldc/deployer`
 - runner base: `ghcr.io/etienne-dldc/deployer-runner-base`
+- web app: `ghcr.io/etienne-dldc/deployer-web`
 
 For local development, build the same images with dev tags:
 
 ```sh
-pnpm docker:build   # ghcr.io/etienne-dldc/deployer:dev
-pnpm base:build     # deployer-runner-base:dev (harness included)
+pnpm docker:build     # ghcr.io/etienne-dldc/deployer:dev
+pnpm base:build       # deployer-runner-base:dev (harness included)
+pnpm web:docker:build # ghcr.io/etienne-dldc/deployer-web:dev
 ```
+
+The web image serves the built static SPA on port 80 with `index.html` SPA
+fallback (so `/services` and `/secrets` deep links work), immutable caching for
+hashed `/assets`, and `no-cache` for `index.html`. It contains no authentication
+and no API proxy: put your authenticating reverse proxy in front of it and route
+same-origin `POST /api/graph` to the controller (see
+[Management web app](#management-web-app)).
 
 The controller can also be run manually; remember that `DEPLOYER_DATA_DIR` must
 be a host path mounted at the same absolute location and that Swarm must be

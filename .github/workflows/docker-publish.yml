@@ -29,8 +29,8 @@ jobs:
 
       - run: vp test run
 
-      # The runner image packages the built harness; the controller image builds
-      # its own dist inside Docker.
+      # The runner image packages the built harness; the controller and web
+      # images build their own dist inside Docker.
       - run: pnpm build:harness
 
       - name: Set up Docker Buildx
@@ -86,4 +86,27 @@ jobs:
           labels: ${{ steps.runner-meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          provenance: true
+
+      - name: Extract web Docker metadata
+        id: web-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-web
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/web/Dockerfile
+          push: true
+          tags: ${{ steps.web-meta.outputs.tags }}
+          labels: ${{ steps.web-meta.outputs.labels }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
           provenance: true
