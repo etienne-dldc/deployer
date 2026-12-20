@@ -8,6 +8,12 @@ import type {
   ServiceNetwork,
   ServicePort,
 } from "../../sdk/graph.ts";
+import {
+  canonicalHealthCheck,
+  canonicalRestartPolicy,
+  canonicalStopGracePeriodMs,
+  canonicalUpdateConfig,
+} from "../service/defaults.ts";
 
 /**
  * Compare a desired `ServiceConfig` with `inspect().config`.
@@ -38,11 +44,12 @@ export function equal(a: unknown, b: unknown): boolean {
     isDeepStrictEqual(sortedMounts(a.mounts), sortedMounts(b.mounts)) &&
     isDeepStrictEqual(sortedFiles(a.files), sortedFiles(b.files)) &&
     isDeepStrictEqual(compact(a.reload), compact(b.reload)) &&
-    isDeepStrictEqual(a.healthcheck, b.healthcheck) &&
-    isDeepStrictEqual(a.restart, b.restart) &&
-    isDeepStrictEqual(a.update, b.update) &&
-    isDeepStrictEqual(a.rollback, b.rollback) &&
-    a.stopGracePeriodMs === b.stopGracePeriodMs
+    isDeepStrictEqual(canonicalHealthCheck(a.healthcheck), canonicalHealthCheck(b.healthcheck)) &&
+    isDeepStrictEqual(canonicalRestartPolicy(a.restart), canonicalRestartPolicy(b.restart)) &&
+    isDeepStrictEqual(canonicalUpdateConfig(a.update), canonicalUpdateConfig(b.update)) &&
+    isDeepStrictEqual(canonicalUpdateConfig(a.rollback), canonicalUpdateConfig(b.rollback)) &&
+    canonicalStopGracePeriodMs(a.stopGracePeriodMs) ===
+      canonicalStopGracePeriodMs(b.stopGracePeriodMs)
   );
 }
 

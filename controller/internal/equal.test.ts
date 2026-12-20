@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { ServiceConfig } from "../../sdk/graph.ts";
+import { fromSwarm, toSwarm } from "../service/spec.ts";
 import { equal } from "./equal.ts";
 
 const base = {
@@ -120,6 +122,103 @@ describe("equal", () => {
     expect(equal(base, { ...base, update: { order: "stop-first" } })).toBe(false);
     expect(equal(base, { ...base, rollback: { order: "start-first" } })).toBe(false);
     expect(equal(base, { ...base, stopGracePeriodMs: 10_000 })).toBe(false);
+  });
+
+  it("canonicalizes Docker defaults for update, rollback, restart and stop grace", () => {
+    const minimal = { image: "nginx", replicas: 1 };
+    const dockerUpdateDefaults = {
+      parallelism: 1,
+      delayMs: 5_000,
+      order: "stop-first" as const,
+      failureAction: "pause" as const,
+      monitorMs: 5_000,
+      maxFailureRatio: 0,
+    };
+
+    expect(equal(minimal, { ...minimal, update: dockerUpdateDefaults })).toBe(true);
+    expect(equal(minimal, { ...minimal, update: {} })).toBe(true);
+    expect(equal(minimal, { ...minimal, rollback: dockerUpdateDefaults })).toBe(true);
+    expect(equal(minimal, { ...minimal, restart: { condition: "any" } })).toBe(true);
+    expect(
+      equal(minimal, {
+        ...minimal,
+        restart: { condition: "any", delayMs: 0, maxAttempts: 0, windowMs: 0 },
+      }),
+    ).toBe(true);
+    expect(equal(minimal, { ...minimal, stopGracePeriodMs: 10_000 })).toBe(true);
+
+    expect(
+      equal(
+        { ...minimal, update: { order: "start-first" } },
+        {
+          ...minimal,
+          update: { ...dockerUpdateDefaults, order: "start-first" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      equal(
+        {
+          ...minimal,
+          update: { order: "start-first" },
+        },
+        { ...minimal, update: { order: "stop-first" } },
+      ),
+    ).toBe(false);
+  });
+
+  it("matches a caddy-style desired config with the inspected Docker defaults", () => {
+    const desired: ServiceConfig = {
+      image: "ghcr.io/etienne-dldc/caddy-image:latest",
+      replicas: 1,
+      command: ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+      ports: [{ target: 80, published: 80 }],
+      networks: [{ name: "apps" }],
+      mounts: [{ type: "bind", source: "/data/caddy/data", target: "/data" }],
+      files: [{ target: "/etc/caddy/Caddyfile", content: 'example.com { respond "ok" }\n' }],
+      reload: ["caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+      stopGracePeriodMs: 30_000,
+      update: {
+        parallelism: 1,
+        order: "start-first",
+        delayMs: 5_000,
+        failureAction: "rollback",
+      },
+    };
+
+    const raw = toSwarm(desired, { filesDirectory: "/srv/root/services/caddy/files" });
+    raw.TaskTemplate = {
+      ...raw.TaskTemplate,
+      RestartPolicy: { Condition: "any" },
+    } as typeof raw.TaskTemplate;
+    raw.UpdateConfig = {
+      Parallelism: 1,
+      Delay: 5_000_000_000,
+      FailureAction: "rollback",
+      Monitor: 5_000_000_000,
+      MaxFailureRatio: 0,
+      Order: "start-first",
+    };
+    raw.RollbackConfig = {
+      Parallelism: 1,
+      Delay: 5_000_000_000,
+      FailureAction: "pause",
+      Monitor: 5_000_000_000,
+      MaxFailureRatio: 0,
+      Order: "stop-first",
+    };
+
+    const inspected = fromSwarm(raw, {
+      managedFilesDirectory: "/srv/root/services/caddy/files",
+    });
+    expect(inspected.mounts).toEqual(desired.mounts);
+    expect(
+      equal(desired, {
+        ...inspected,
+        files: desired.files,
+        reload: desired.reload,
+      }),
+    ).toBe(true);
   });
 
   it("detects real differences", () => {

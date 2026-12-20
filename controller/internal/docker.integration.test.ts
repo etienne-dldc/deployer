@@ -37,6 +37,7 @@ describe.skipIf(!enabled)("docker integration", () => {
   const errorName = `deployer-it-err-${suffix}`;
   const socketPath = join(tmpdir(), `${name}.sock`);
   const secretsDir = join(tmpdir(), `${name}-secrets`);
+  const dataDir = join(tmpdir(), `${name}-data`);
 
   let server: Server;
   let services: ServiceManager;
@@ -45,7 +46,7 @@ describe.skipIf(!enabled)("docker integration", () => {
 
   beforeAll(async () => {
     const docker = createDockerClient(process.env.DOCKER_SOCKET ?? "/var/run/docker.sock");
-    services = createServiceManager(docker);
+    services = createServiceManager(docker, dataDir);
 
     const tokens = new RunTokenStore();
     const token = tokens.mint({
@@ -68,6 +69,7 @@ describe.skipIf(!enabled)("docker integration", () => {
     }
     await rm(socketPath, { force: true });
     await rm(secretsDir, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
   }, 120_000);
 
   it("answers the version and run metadata", async () => {

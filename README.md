@@ -91,7 +91,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply` and `/api/secrets` |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch) and `secrets/` (declarations and values) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values) and `services/` (controller-owned service files) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages |
@@ -133,6 +133,39 @@ The controller then:
 registry. Keep it private: bind it to `127.0.0.1` and let CI reach it over SSH
 (see [deployer-sandbox](https://github.com/etienne-sandbox/deployer-sandbox),
 which uses a key restricted to a single apply command).
+
+## Services
+
+`ServiceConfig` maps directly onto Swarm: `image`, `replicas`, `command`
+(`ContainerSpec.Args`), `env`, `ports`, `labels`, `networks`, `mounts`,
+`healthcheck`, `restart`, `update`, `rollback` and `stopGracePeriodMs`.
+Durations are expressed in milliseconds (`*Ms`); the controller converts them
+to Swarm nanoseconds and absorbs Docker's defaults when inspecting, so `equal()`
+does not report spurious differences.
+
+`files` are controller-owned config files bind-mounted read-only at each
+absolute container `target`:
+
+```
+DEPLOYER_DATA_DIR/services/<name>/
+  meta.json                 target -> { filename, mode? }, plus reload
+  files/<hash>-<basename>   file contents (0644 unless mode is set)
+```
+
+Files are limited to 256 KiB each and 1 MiB total, must be UTF-8 text without
+NUL bytes, and may set an integer `mode` up to `0o777`. Existing files are
+rewritten in place (same inode) so running single-file bind mounts observe
+changes; stale files are removed when the target set changes or disappears, and
+removing the service removes its directory. `inspect()` and `list()` merge the
+original `files` content/mode and `reload` back into the config.
+
+When only file contents or modes change, the target set and the rest of the
+config stay equal, and `reload` is present and non-empty, the update is a hot
+reload: the controller rewrites the files and runs `reload` in every currently
+running task without a Swarm service update, returning the live version.
+Changing any other field or target, or omitting `reload`, updates the service
+normally after writing the files. A stale `version` on a files-only update
+fails with a version-conflict error before anything is written.
 
 ## Secrets
 

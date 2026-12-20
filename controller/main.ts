@@ -15,7 +15,7 @@ import { createServer } from "./server.ts";
 const config = loadConfig();
 
 const docker = createDockerClient(config.dockerSocket);
-const services = createServiceManager(docker);
+const services = createServiceManager(docker, config.rootDir);
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const { engine } = createDeployerEngine(services, secrets);
 const tokens = new RunTokenStore();

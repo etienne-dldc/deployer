@@ -1,7 +1,10 @@
 import type Docker from "dockerode";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ServiceConfig, ServiceState, ServiceVersion } from "../../sdk/graph.ts";
+import type { ServiceConfig, ServiceFile, ServiceState, ServiceVersion } from "../../sdk/graph.ts";
+import { equal } from "../internal/equal.ts";
+import { ServiceFileStore } from "../service/files.ts";
 import { fromSwarm, toSwarm } from "../service/spec.ts";
+import { execInService } from "./reload.ts";
 
 export const DEFAULT_CONVERGE_TIMEOUT_MS = 60_000;
 export const DEFAULT_CONVERGE_INTERVAL_MS = 500;
@@ -30,7 +33,9 @@ export interface ServiceManager {
  * repository asks for and reports live state. The repository decides when to
  * create, update or remove.
  */
-export function createServiceManager(docker: Docker): ServiceManager {
+export function createServiceManager(docker: Docker, rootDir: string): ServiceManager {
+  const files = new ServiceFileStore(rootDir);
+
   async function inspectLive(name: string): Promise<Docker.Service | null> {
     try {
       return await docker.getService(name).inspect();
@@ -38,6 +43,15 @@ export function createServiceManager(docker: Docker): ServiceManager {
       if (isNotFound(error)) return null;
       throw error;
     }
+  }
+
+  async function configFromLive(name: string, spec: Docker.ServiceSpec): Promise<ServiceConfig> {
+    if (name === "") {
+      return fromSwarm(spec);
+    }
+    const filesDirectory = files.filesDirectory(name);
+    const baseConfig = fromSwarm(spec, { managedFilesDirectory: filesDirectory });
+    return files.mergeConfig(name, baseConfig);
   }
 
   async function stateOf(name: string): Promise<ServiceState> {
@@ -50,7 +64,7 @@ export function createServiceManager(docker: Docker): ServiceManager {
     }
     return {
       name,
-      config: fromSwarm(live.Spec),
+      config: await configFromLive(name, live.Spec),
       version: live.Version?.Index ?? 0,
     };
   }
@@ -59,27 +73,69 @@ export function createServiceManager(docker: Docker): ServiceManager {
     async inspect(name) {
       const live = await inspectLive(name);
       if (!live || !live.Spec) return null;
-      return { name, config: fromSwarm(live.Spec), version: live.Version?.Index ?? 0 };
+      return {
+        name,
+        config: await configFromLive(name, live.Spec),
+        version: live.Version?.Index ?? 0,
+      };
     },
 
     async list() {
       const services = await docker.listServices();
-      return services
-        .filter((service) => service.Spec !== undefined)
-        .map((service) => ({
-          name: service.Spec?.Name ?? "",
-          config: fromSwarm(service.Spec as Docker.ServiceSpec),
+      const states: ServiceState[] = [];
+      for (const service of services) {
+        if (service.Spec === undefined) continue;
+        const name = service.Spec.Name ?? "";
+        states.push({
+          name,
+          config: await configFromLive(name, service.Spec as Docker.ServiceSpec),
           version: service.Version?.Index ?? 0,
-        }));
+        });
+      }
+      return states;
     },
 
     async create(name, config) {
-      await docker.createService({ Name: name, ...toSwarm(config) });
+      const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      await files.write(name, config.files, config.reload);
+      await docker.createService({ Name: name, ...spec });
       return { version: (await stateOf(name)).version };
     },
 
     async update(name, config, version) {
-      const spec = toSwarm(config);
+      const live = await inspectLive(name);
+      if (!live) {
+        throw new Error(`service "${name}" does not exist`);
+      }
+      if (!live.Spec) {
+        throw new Error(`service "${name}" has no spec`);
+      }
+
+      const liveVersion = live.Version?.Index ?? 0;
+      const liveConfig = await configFromLive(name, live.Spec);
+      const reload = config.reload;
+
+      const filesOnly =
+        !equal(liveConfig.files, config.files) &&
+        equal({ ...liveConfig, files: undefined }, { ...config, files: undefined }) &&
+        sameFileTargets(liveConfig.files, config.files) &&
+        reload !== undefined &&
+        reload.length > 0;
+
+      if (filesOnly) {
+        if (reload === undefined) {
+          throw new Error(`service "${name}" has no reload command`);
+        }
+        if (liveVersion !== version) {
+          throw new ServiceVersionConflictError(name, version);
+        }
+        await files.write(name, config.files, reload);
+        await execInService(docker, name, reload);
+        return { version: liveVersion };
+      }
+
+      const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      await files.write(name, config.files, config.reload);
       try {
         // The update body is the full spec: Docker rejects a body without the
         // service name ("renaming services is not supported").
@@ -102,6 +158,7 @@ export function createServiceManager(docker: Docker): ServiceManager {
       } catch (error) {
         if (!isNotFound(error)) throw error;
       }
+      await files.remove(name);
       return null;
     },
 
@@ -144,6 +201,19 @@ export function createServiceManager(docker: Docker): ServiceManager {
       running: tasks.filter((task) => task.Status?.State === "running").length,
     };
   }
+}
+
+function sameFileTargets(
+  before: ServiceFile[] | undefined,
+  after: ServiceFile[] | undefined,
+): boolean {
+  const left = (before ?? []).map((file) => file.target).sort(compareText);
+  const right = (after ?? []).map((file) => file.target).sort(compareText);
+  return left.length === right.length && left.every((target, index) => target === right[index]);
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 interface DockerError {

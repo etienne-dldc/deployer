@@ -1,12 +1,23 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import type Docker from "dockerode";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ServiceConfig } from "../../sdk/graph.ts";
+import { ServiceFileStore, serviceFileHostName } from "../service/files.ts";
+import { toSwarm } from "../service/spec.ts";
 import { createServiceManager, ServiceVersionConflictError } from "./services.ts";
 
 const config: ServiceConfig = { image: "nginx", replicas: 1 };
 
 function dockerError(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode, json: { message } });
+}
+
+interface FakeExecResult {
+  exitCode?: number | null;
+  output?: string | Buffer;
 }
 
 interface FakeOptions {
@@ -16,31 +27,71 @@ interface FakeOptions {
   create?: () => unknown;
   listServices?: () => unknown[];
   tasks?: unknown[];
-  onUpdate?: (options: unknown) => void;
+  onCreate?: (options: unknown) => unknown;
+  onUpdate?: (options: unknown) => unknown;
+  onExec?: (containerId: string, options: unknown) => void;
+  exec?: (containerId: string, options: unknown) => FakeExecResult;
 }
 
 function fakeDocker(options: FakeOptions = {}): Docker {
+  const defaultSpec = {
+    TaskTemplate: { ContainerSpec: { Image: "nginx" } },
+    Mode: { Replicated: { Replicas: 1 } },
+  };
   const docker = {
     getService: () => ({
       inspect: async () => {
         if (options.inspect) return await options.inspect();
-        return { Spec: {}, Version: { Index: 3 } };
+        return { Spec: defaultSpec, Version: { Index: 3 } };
       },
       update: async (updateOptions: unknown) => {
-        options.onUpdate?.(updateOptions);
+        await options.onUpdate?.(updateOptions);
         return options.update ? await options.update() : {};
       },
       remove: async () => (options.remove ? await options.remove() : {}),
     }),
-    createService: async () => (options.create ? await options.create() : {}),
+    createService: async (createOptions: unknown) => {
+      await options.onCreate?.(createOptions);
+      return options.create ? await options.create() : {};
+    },
     listServices: async () => options.listServices?.() ?? [],
     listTasks: async () => options.tasks ?? [],
+    getContainer: (containerId: string) => ({
+      exec: async (execOptions: unknown) => {
+        options.onExec?.(containerId, execOptions);
+        const result = options.exec?.(containerId, execOptions) ?? {};
+        return {
+          start: async () => {
+            const output = result.output ?? "";
+            const chunks = Array.isArray(output)
+              ? output
+              : [Buffer.isBuffer(output) ? output : Buffer.from(output)];
+            return Readable.from(chunks);
+          },
+          inspect: async () => ({ ExitCode: result.exitCode ?? 0 }),
+        };
+      },
+    }),
   };
 
   return docker as unknown as Docker;
 }
 
+function runningTask(containerId: string) {
+  return { Status: { State: "running", ContainerStatus: { ContainerID: containerId } } };
+}
+
 describe("createServiceManager", () => {
+  let rootDir: string;
+
+  beforeEach(async () => {
+    rootDir = await mkdtemp(join(tmpdir(), "deployer-services-"));
+  });
+
+  afterEach(async () => {
+    await rm(rootDir, { recursive: true, force: true });
+  });
+
   it("returns null when the service is missing", async () => {
     const manager = createServiceManager(
       fakeDocker({
@@ -48,6 +99,7 @@ describe("createServiceManager", () => {
           throw dockerError(404, "service web not found");
         },
       }),
+      rootDir,
     );
 
     await expect(manager.inspect("web")).resolves.toBeNull();
@@ -64,6 +116,7 @@ describe("createServiceManager", () => {
           Version: { Index: 12 },
         }),
       }),
+      rootDir,
     );
 
     await expect(manager.inspect("web")).resolves.toEqual({
@@ -71,6 +124,7 @@ describe("createServiceManager", () => {
       config: { image: "nginx", replicas: 2 },
       version: 12,
     });
+    await expect(stat(join(rootDir, "services"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("uses the spec name when listing services", async () => {
@@ -87,6 +141,7 @@ describe("createServiceManager", () => {
           },
         ],
       }),
+      rootDir,
     );
 
     await expect(manager.list()).resolves.toEqual([
@@ -96,22 +151,113 @@ describe("createServiceManager", () => {
         version: 5,
       },
     ]);
+    await expect(stat(join(rootDir, "services"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("re-inspects after create to return the new version", async () => {
+  it("merges stored files and reload into inspected and listed configs", async () => {
+    const target = "/etc/nginx/conf.d/default.conf";
+    const files = [{ target, content: "server { listen 80; }\n" }];
+    const reload = ["nginx", "-s", "reload"];
+    const store = new ServiceFileStore(rootDir);
+    await store.write("web", files, reload);
+
+    const spec = {
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "nginx",
+          Mounts: [
+            { Type: "bind", Source: "/data", Target: "/data" },
+            {
+              Type: "bind",
+              Source: join(rootDir, "services", "web", "files", serviceFileHostName(target)),
+              Target: target,
+              ReadOnly: true,
+            },
+          ],
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+
     const manager = createServiceManager(
       fakeDocker({
+        inspect: () => ({ Spec: spec, Version: { Index: 2 } }),
+        listServices: () => [{ Spec: { Name: "web", ...spec }, Version: { Index: 2 } }],
+      }),
+      rootDir,
+    );
+
+    const expected: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      mounts: [{ type: "bind", source: "/data", target: "/data" }],
+      files,
+      reload,
+    };
+    await expect(manager.inspect("web")).resolves.toEqual({
+      name: "web",
+      config: expected,
+      version: 2,
+    });
+    await expect(manager.list()).resolves.toEqual([{ name: "web", config: expected, version: 2 }]);
+  });
+
+  it("re-inspects after create to return the new version and writes files first", async () => {
+    const target = "/etc/caddy/Caddyfile";
+    const desired: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      files: [{ target, content: "example.com\n" }],
+      reload: ["caddy", "reload"],
+    };
+    let createdSpec: unknown;
+    let contentAtCreate: string | undefined;
+    let version = 0;
+    const manager = createServiceManager(
+      fakeDocker({
+        onCreate: async (options) => {
+          const body = options as { Name: string } & Docker.ServiceSpec;
+          createdSpec = body;
+          version = 4;
+          const store = new ServiceFileStore(rootDir);
+          const stored = await store.read("caddy");
+          contentAtCreate = stored.files[0]?.content;
+        },
         inspect: () => ({
-          Spec: {
+          Spec: createdSpec ?? {
             TaskTemplate: { ContainerSpec: { Image: "nginx" } },
             Mode: { Replicated: { Replicas: 1 } },
           },
-          Version: { Index: 4 },
+          Version: { Index: version },
         }),
       }),
+      rootDir,
     );
 
-    await expect(manager.create("web", config)).resolves.toEqual({ version: 4 });
+    await expect(manager.create("caddy", desired)).resolves.toEqual({ version: 4 });
+    expect(contentAtCreate).toBe("example.com\n");
+    expect(createdSpec).toMatchObject({
+      Name: "caddy",
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "caddy",
+          Mounts: [
+            {
+              Type: "bind",
+              Source: join(rootDir, "services", "caddy", "files", serviceFileHostName(target)),
+              Target: target,
+              ReadOnly: true,
+            },
+          ],
+        },
+      },
+    });
+
+    await expect(manager.inspect("caddy")).resolves.toEqual({
+      name: "caddy",
+      config: desired,
+      version: 4,
+    });
   });
 
   it("maps Docker's out-of-sequence error to a version conflict", async () => {
@@ -121,6 +267,7 @@ describe("createServiceManager", () => {
           throw dockerError(500, "rpc error: update out of sequence");
         },
       }),
+      rootDir,
     );
 
     await expect(manager.update("web", config, 2)).rejects.toBeInstanceOf(
@@ -136,6 +283,14 @@ describe("createServiceManager", () => {
           Spec: {
             TaskTemplate: { ContainerSpec: { Image: "nginx" } },
             Mode: { Replicated: { Replicas: 1 } },
+            UpdateConfig: {
+              Parallelism: 1,
+              Delay: 5_000_000_000,
+              FailureAction: "pause",
+              Monitor: 5_000_000_000,
+              MaxFailureRatio: 0,
+              Order: "stop-first",
+            },
           },
           Version: { Index: 8 },
         }),
@@ -143,6 +298,7 @@ describe("createServiceManager", () => {
           body = options;
         },
       }),
+      rootDir,
     );
 
     await manager.update("web", config, 7);
@@ -150,7 +306,216 @@ describe("createServiceManager", () => {
     expect(body).toMatchObject({ Name: "web", version: 7 });
   });
 
-  it("treats removing a missing service as success", async () => {
+  it("hot-reloads in place for content-only and mode-only file changes", async () => {
+    const target = "/etc/caddy/Caddyfile";
+    const initial: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      files: [{ target, content: "old config\n" }],
+      reload: ["caddy", "reload"],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("caddy", initial.files, initial.reload);
+    const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+
+    let updates = 0;
+    const execCalls: { containerId: string; options: unknown }[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: spec, Version: { Index: 5 } }),
+        onUpdate: () => {
+          updates += 1;
+        },
+        tasks: [runningTask("container-1"), runningTask("container-2")],
+        onExec: (containerId, options) => {
+          execCalls.push({ containerId, options });
+        },
+        exec: () => ({ exitCode: 0, output: "reloaded\n" }),
+      }),
+      rootDir,
+    );
+
+    const contentChanged: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: "new config\n" }],
+    };
+    await expect(manager.update("caddy", contentChanged, 5)).resolves.toEqual({ version: 5 });
+    expect(updates).toBe(0);
+    expect(execCalls.map((call) => call.containerId)).toEqual(["container-1", "container-2"]);
+    expect(execCalls[0]?.options).toMatchObject({ Cmd: ["caddy", "reload"] });
+    await expect(store.read("caddy")).resolves.toEqual({
+      files: [{ target, content: "new config\n" }],
+      reload: ["caddy", "reload"],
+    });
+
+    const modeChanged: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: "new config\n", mode: 0o600 }],
+    };
+    await expect(manager.update("caddy", modeChanged, 5)).resolves.toEqual({ version: 5 });
+    expect(updates).toBe(0);
+    expect(execCalls).toHaveLength(4);
+    await expect(store.read("caddy")).resolves.toEqual({
+      files: [{ target, content: "new config\n", mode: 0o600 }],
+      reload: ["caddy", "reload"],
+    });
+  });
+
+  it("rejects a stale files-only update before rewriting files or running reload", async () => {
+    const target = "/etc/caddy/Caddyfile";
+    const initial: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      files: [{ target, content: "old\n" }],
+      reload: ["caddy", "reload"],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("caddy", initial.files, initial.reload);
+    const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+
+    let updates = 0;
+    let execs = 0;
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: spec, Version: { Index: 5 } }),
+        onUpdate: () => {
+          updates += 1;
+        },
+        tasks: [runningTask("container-1")],
+        onExec: () => {
+          execs += 1;
+        },
+      }),
+      rootDir,
+    );
+
+    await expect(
+      manager.update("caddy", { ...initial, files: [{ target, content: "new\n" }] }, 4),
+    ).rejects.toBeInstanceOf(ServiceVersionConflictError);
+    expect(updates).toBe(0);
+    expect(execs).toBe(0);
+    await expect(store.read("caddy")).resolves.toEqual({
+      files: [{ target, content: "old\n" }],
+      reload: ["caddy", "reload"],
+    });
+  });
+
+  it("rolls the service after writing files when reload is absent", async () => {
+    const target = "/etc/app/config.yaml";
+    const initial: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      files: [{ target, content: "a: 1\n" }],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("web", initial.files, initial.reload);
+    const initialSpec = toSwarm(initial, { filesDirectory: store.filesDirectory("web") });
+    const next: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: "a: 2\n" }],
+    };
+    const nextSpec = toSwarm(next, { filesDirectory: store.filesDirectory("web") });
+
+    let liveSpec: Docker.ServiceSpec = initialSpec;
+    let version = 5;
+    let updates = 0;
+    let contentAtUpdate: string | undefined;
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: liveSpec, Version: { Index: version } }),
+        onUpdate: async () => {
+          updates += 1;
+          const stored = await store.read("web");
+          contentAtUpdate = stored.files[0]?.content;
+          liveSpec = nextSpec;
+          version = 6;
+        },
+      }),
+      rootDir,
+    );
+
+    await expect(manager.update("web", next, 5)).resolves.toEqual({ version: 6 });
+    expect(updates).toBe(1);
+    expect(contentAtUpdate).toBe("a: 2\n");
+  });
+
+  it("rolls the service when the declared file target set changes", async () => {
+    const first = { target: "/etc/app/a.conf", content: "a\n" };
+    const second = { target: "/etc/app/b.conf", content: "b\n" };
+    const initial: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      files: [first],
+      reload: ["reload"],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("web", initial.files, initial.reload);
+    const next: ServiceConfig = {
+      ...initial,
+      files: [first, second],
+    };
+    const initialSpec = toSwarm(initial, { filesDirectory: store.filesDirectory("web") });
+    const nextSpec = toSwarm(next, { filesDirectory: store.filesDirectory("web") });
+
+    let liveSpec: Docker.ServiceSpec = initialSpec;
+    let version = 5;
+    let updates = 0;
+    let execs = 0;
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: liveSpec, Version: { Index: version } }),
+        onUpdate: () => {
+          updates += 1;
+          liveSpec = nextSpec;
+          version = 6;
+        },
+        tasks: [runningTask("container-1")],
+        onExec: () => {
+          execs += 1;
+        },
+      }),
+      rootDir,
+    );
+
+    await expect(manager.update("web", next, 5)).resolves.toEqual({ version: 6 });
+    expect(updates).toBe(1);
+    expect(execs).toBe(0);
+    await expect(store.read("web")).resolves.toEqual({
+      files: [first, second],
+      reload: ["reload"],
+    });
+  });
+
+  it("propagates a reload failure from a files-only update", async () => {
+    const target = "/etc/caddy/Caddyfile";
+    const initial: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      files: [{ target, content: "old\n" }],
+      reload: ["caddy", "reload"],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("caddy", initial.files, initial.reload);
+    const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: spec, Version: { Index: 5 } }),
+        tasks: [runningTask("container-1")],
+        exec: () => ({ exitCode: 1, output: "invalid config\n" }),
+      }),
+      rootDir,
+    );
+
+    await expect(
+      manager.update("caddy", { ...initial, files: [{ target, content: "new\n" }] }, 5),
+    ).rejects.toThrow(/invalid config/);
+    await expect(readFile(store.metadataPath("caddy"), "utf8")).resolves.toContain(target);
+  });
+
+  it("treats removing a missing service as success and cleans up files", async () => {
+    const store = new ServiceFileStore(rootDir);
+    await store.write("web", [{ target: "/etc/app.conf", content: "x" }], undefined);
     const manager = createServiceManager(
       fakeDocker({
         remove: () => {
@@ -160,9 +525,11 @@ describe("createServiceManager", () => {
           throw dockerError(404, "service web not found");
         },
       }),
+      rootDir,
     );
 
     await expect(manager.remove("web")).resolves.toBeNull();
+    await expect(stat(store.directory("web"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("resolves convergence once every task is running", async () => {
@@ -177,6 +544,7 @@ describe("createServiceManager", () => {
         }),
         tasks: [{ Status: { State: "running" } }, { Status: { State: "running" } }],
       }),
+      rootDir,
     );
 
     await expect(manager.serviceConverged("web", 0)).resolves.toBeNull();
@@ -194,6 +562,7 @@ describe("createServiceManager", () => {
         }),
         tasks: [{ Status: { State: "running" } }, { Status: { State: "pending" } }],
       }),
+      rootDir,
     );
 
     await expect(manager.serviceConverged("web", 0)).rejects.toThrow(
