@@ -331,7 +331,14 @@ describe("createServiceManager", () => {
     expect(helperCreates).toEqual([
       {
         Image: RUNNER_IMAGE,
-        Cmd: ["mkdir", "-p", "/host/src/data/app", "/host/src/data/cache"],
+        Cmd: [
+          "sh",
+          "-c",
+          'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+          "sh",
+          "/host/src/data/app",
+          "/host/src/data/cache",
+        ],
         User: "0:0",
         HostConfig: {
           NetworkMode: "none",
@@ -380,7 +387,13 @@ describe("createServiceManager", () => {
     expect(helperCreates).toEqual([
       {
         Image: RUNNER_IMAGE,
-        Cmd: ["mkdir", "-p", "/host/src/data/update"],
+        Cmd: [
+          "sh",
+          "-c",
+          'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+          "sh",
+          "/host/src/data/update",
+        ],
         User: "0:0",
         HostConfig: {
           NetworkMode: "none",

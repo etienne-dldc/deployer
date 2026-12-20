@@ -58,7 +58,13 @@ export function createServiceManager(
     try {
       const helper = await docker.createContainer({
         Image: options.runnerImage,
-        Cmd: ["mkdir", "-p", ...pending.map((source) => `/host${source}`)],
+        Cmd: [
+          "sh",
+          "-c",
+          'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+          "sh",
+          ...pending.map((source) => `/host${source}`),
+        ],
         User: "0:0",
         HostConfig: {
           NetworkMode: "none",

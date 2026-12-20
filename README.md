@@ -180,10 +180,12 @@ does not report spurious differences.
 Direct `mounts` with `type: "bind"` are host paths and must be absolute and
 normalized (for example `/src/data/app`). Before creating or updating a service,
 the controller creates any missing source directories on the host by running a
-one-shot `mkdir -p` helper container from the configured runner image, with no
-network and the host `/` bind-mounted at `/host:rw`. Read-only bind mounts are
-created as well; `volume` mounts and controller-owned `files` mounts are left
-alone.
+one-shot helper container from the configured runner image, with no network and
+the host `/` bind-mounted at `/host:rw`. The helper creates directories with
+mode `0777` and chmods existing source directories to `0777`, so services
+running as arbitrary non-root container UIDs can write them; this makes bind
+mount directories world-writable by design. Read-only bind mounts are ensured as
+well; `volume` mounts and controller-owned `files` mounts are left alone.
 
 `files` are controller-owned config files bind-mounted read-only at each
 absolute container `target`:
