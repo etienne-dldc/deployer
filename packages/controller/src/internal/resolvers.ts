@@ -1,0 +1,72 @@
+import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
+import type { Graph } from "@dldc/deployer-sdk";
+import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { ImageManager } from "../docker/images.ts";
+import type { NetworkManager } from "../docker/networks.ts";
+import type { ServiceManager } from "../docker/services.ts";
+import type { SecretsStore } from "../secrets/store.ts";
+import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
+import type { ObsoleteStore } from "../service/obsolete.ts";
+import { RunKey } from "./run-context.ts";
+
+export type DeployerGraph = TGraphOf<{ Graph: Graph }>;
+
+/**
+ * Resolvers behind the internal socket. They are a thin mapping onto the
+ * service manager and secrets store: no reconciliation, no defaults, no
+ * ownership checks.
+ */
+export function createResolvers(
+  graph: DeployerGraph,
+  services: ServiceManager,
+  secrets: SecretsStore,
+  obsolete: ObsoleteStore,
+  networks: NetworkManager,
+  images: ImageManager,
+): TResolver[] {
+  return [
+    fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
+
+    fn(graph.Graph.meta.run, (context) => {
+      const run = context.getOrFail(RunKey.Consumer);
+      return { id: run.id };
+    }),
+
+    fn(graph.Graph.meta.log, (context, [level, message]) => {
+      context.getOrFail(RunKey.Consumer).log(level, message);
+      return null;
+    }),
+
+    fn(graph.Graph.service.inspect, (_context, [name]) => services.inspect(name)),
+
+    fn(graph.Graph.service.list, () => services.list()),
+
+    fn(graph.Graph.service.create, (_context, [name, config]) => services.create(name, config)),
+
+    fn(graph.Graph.service.update, (_context, [name, config, options]) =>
+      services.update(name, config, options.version),
+    ),
+
+    fn(graph.Graph.service.setObsolete, (context, [names]) => {
+      if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) {
+        throw new Error("service.setObsolete expects an array of service name strings");
+      }
+      const run = context.getOrFail(RunKey.Consumer);
+      obsolete.setPending(run.id, names);
+      return null;
+    }),
+
+    fn(graph.Graph.wait.serviceConverged, (_context, [name, options]) =>
+      services.serviceConverged(name, options.timeoutMs),
+    ),
+
+    fn(graph.Graph.network.ensure, (_context, [name, options]) => networks.ensure(name, options)),
+
+    fn(graph.Graph.secrets.ensure, async (_context, [entries]) => {
+      const snapshot = await secrets.ensure(declarationsFromWire(entries));
+      return snapshotToWire(snapshot);
+    }),
+
+    fn(graph.Graph.image.resolve, (_context, [ref]) => images.resolve(ref)),
+  ];
+}

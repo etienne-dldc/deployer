@@ -24,6 +24,11 @@ jobs:
 
       - run: pnpm build
 
-      # The staged SDK tarball must stay SDK-only.
-      - run: npm pack --dry-run
-        working-directory: build/npm
+      # The published packages must stay self-contained and match their manifests.
+      - name: Check SDK tarball
+        run: npm pack --dry-run
+        working-directory: packages/sdk
+
+      - name: Check CLI tarball
+        run: npm pack --dry-run
+        working-directory: packages/cli

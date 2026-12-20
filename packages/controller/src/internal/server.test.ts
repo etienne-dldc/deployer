@@ -1,0 +1,289 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import type { Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { executeQuery, q } from "./client.ts";
+import type {
+  NetworkEnsureOptions,
+  SecretDeclarationEntry,
+  ServiceConfig,
+  ServiceState,
+  ServiceVersion,
+} from "@dldc/deployer-sdk";
+import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { ImageManager } from "../docker/images.ts";
+import type { NetworkManager } from "../docker/networks.ts";
+import type { ServiceManager } from "../docker/services.ts";
+import { SecretsStore } from "../secrets/store.ts";
+import { ObsoleteStore } from "../service/obsolete.ts";
+import { createDeployerEngine } from "./engine.ts";
+import { createInternalServer } from "./server.ts";
+import { RunTokenStore } from "./tokens.ts";
+
+class FakeServices implements ServiceManager {
+  readonly services = new Map<string, ServiceState>();
+
+  async inspect(name: string): Promise<ServiceState | null> {
+    return this.services.get(name) ?? null;
+  }
+
+  async list(): Promise<ServiceState[]> {
+    return [...this.services.values()];
+  }
+
+  async create(name: string, config: ServiceConfig): Promise<ServiceVersion> {
+    if (this.services.has(name)) throw new Error(`service "${name}" already exists`);
+    this.services.set(name, { name, config, version: 1 });
+    return { version: 1 };
+  }
+
+  async update(name: string, config: ServiceConfig, version: number): Promise<ServiceVersion> {
+    const live = this.services.get(name);
+    if (!live) throw new Error(`service "${name}" does not exist`);
+    if (live.version !== version) throw new Error("out of sequence");
+    const next = live.version + 1;
+    this.services.set(name, { name, config, version: next });
+    return { version: next };
+  }
+
+  async remove(name: string): Promise<null> {
+    this.services.delete(name);
+    return null;
+  }
+
+  async serviceConverged(): Promise<null> {
+    return null;
+  }
+}
+
+class FakeNetworks implements NetworkManager {
+  readonly calls: { name: string; options: NetworkEnsureOptions | undefined }[] = [];
+  created = true;
+
+  async ensure(name: string, options?: NetworkEnsureOptions): Promise<boolean> {
+    this.calls.push({ name, options });
+    return this.created;
+  }
+}
+
+class FakeImages implements ImageManager {
+  readonly refs: string[] = [];
+
+  async resolve(ref: string): Promise<string> {
+    this.refs.push(ref);
+    return "nginx@sha256:abc";
+  }
+}
+
+const hello: ServiceConfig = {
+  image: "traefik/whoami:v1.10",
+  replicas: 1,
+  env: [{ name: "WHOAMI_NAME", value: "hello" }],
+  ports: [{ target: 80, published: 8081 }],
+};
+
+describe("internal socket", () => {
+  let directory: string;
+  let socketPath: string;
+  let server: Server;
+  let tokens: RunTokenStore;
+  let services: FakeServices;
+  let secrets: SecretsStore;
+  let obsolete: ObsoleteStore;
+  let networks: FakeNetworks;
+  let images: FakeImages;
+  let token: string;
+  let options: { socket: string; token: string };
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "deployer-internal-"));
+    socketPath = join(directory, "deployer.sock");
+
+    services = new FakeServices();
+    secrets = new SecretsStore(join(directory, "secrets"));
+    obsolete = new ObsoleteStore(directory);
+    networks = new FakeNetworks();
+    images = new FakeImages();
+    tokens = new RunTokenStore();
+    token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
+    options = { socket: socketPath, token };
+
+    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
+    server = await createInternalServer({ socketPath, tokens, engine });
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("answers meta.version and meta.run", async () => {
+    await expect(executeQuery(q.Graph.meta.version(), options)).resolves.toBe(PROTOCOL_VERSION);
+    await expect(executeQuery(q.Graph.meta.run(), options)).resolves.toEqual({
+      id: "run-1",
+    });
+  });
+
+  it("creates, inspects and updates a service", async () => {
+    await expect(executeQuery(q.Graph.service.inspect("hello"), options)).resolves.toBeNull();
+    await expect(executeQuery(q.Graph.service.create("hello", hello), options)).resolves.toEqual({
+      version: 1,
+    });
+
+    const live = await executeQuery(q.Graph.service.inspect("hello"), options);
+    expect(live).toEqual({ name: "hello", config: hello, version: 1 });
+    await expect(executeQuery(q.Graph.service.list(), options)).resolves.toEqual([live]);
+
+    await expect(
+      executeQuery(
+        q.Graph.service.update("hello", { ...hello, replicas: 2 }, { version: 1 }),
+        options,
+      ),
+    ).resolves.toEqual({ version: 2 });
+
+    await expect(
+      executeQuery(q.Graph.wait.serviceConverged("hello", {}), options),
+    ).resolves.toBeNull();
+  });
+
+  it("stages setObsolete under the current run id, last call wins", async () => {
+    await expect(
+      executeQuery(q.Graph.service.setObsolete(["old-site", "old-site", "another"]), options),
+    ).resolves.toBeNull();
+    expect(obsolete.pending("run-1")).toEqual(["another", "old-site"]);
+
+    await expect(executeQuery(q.Graph.service.setObsolete(["last"]), options)).resolves.toBeNull();
+    expect(obsolete.pending("run-1")).toEqual(["last"]);
+    await expect(obsolete.read()).resolves.toEqual([]);
+  });
+
+  it("rejects invalid setObsolete names over the graph", async () => {
+    await expect(executeQuery(q.Graph.service.setObsolete([""]), options)).rejects.toThrow(
+      /non-empty/,
+    );
+    await expect(executeQuery(q.Graph.service.setObsolete(["bad name"]), options)).rejects.toThrow(
+      /invalid obsolete service name/,
+    );
+    await expect(
+      executeQuery(q.Graph.service.setObsolete([42] as unknown as string[]), options),
+    ).rejects.toThrow();
+    expect(obsolete.pending("run-1")).toBeUndefined();
+  });
+
+  it("ensures networks and resolves images through the graph", async () => {
+    await expect(executeQuery(q.Graph.network.ensure("apps", {}), options)).resolves.toBe(true);
+    await expect(
+      executeQuery(q.Graph.network.ensure("otel", { attachable: true }), options),
+    ).resolves.toBe(true);
+    expect(networks.calls).toEqual([
+      { name: "apps", options: {} },
+      { name: "otel", options: { attachable: true } },
+    ]);
+
+    await expect(executeQuery(q.Graph.image.resolve("nginx:latest"), options)).resolves.toBe(
+      "nginx@sha256:abc",
+    );
+    expect(images.refs).toEqual(["nginx:latest"]);
+  });
+
+  it("round-trips secrets declarations and snapshot through the graph", async () => {
+    const entries: SecretDeclarationEntry[] = [
+      {
+        group: "caddy",
+        name: "OVH_ENDPOINT",
+        declaration: {
+          description: "OVH API endpoint",
+          secret: false,
+          defaultValue: "ovh-eu",
+        },
+      },
+      {
+        group: "caddy",
+        name: "GENERATED",
+        declaration: { generate: true, length: 12 },
+      },
+    ];
+
+    const first = await executeQuery(q.Graph.secrets.ensure(entries), options);
+    expect(first.generated).toEqual(["caddy/GENERATED"]);
+    expect(first.undeclared).toEqual([]);
+    expect(first.values.map((entry) => [entry.group, entry.name])).toEqual([
+      ["caddy", "GENERATED"],
+      ["caddy", "OVH_ENDPOINT"],
+    ]);
+    const generated = first.values.find((entry) => entry.name === "GENERATED")?.value;
+    expect(generated).toMatch(/^[A-Za-z0-9]{12}$/);
+    expect(first.values.find((entry) => entry.name === "OVH_ENDPOINT")?.value).toBe("ovh-eu");
+
+    const second = await executeQuery(q.Graph.secrets.ensure(entries), options);
+    expect(second.generated).toEqual([]);
+    expect(second.values.find((entry) => entry.name === "GENERATED")?.value).toBe(generated);
+  });
+
+  it("rejects missing required and duplicate declarations over the graph", async () => {
+    const missing: SecretDeclarationEntry[] = [
+      {
+        group: "caddy",
+        name: "OVH_APPLICATION_KEY",
+        declaration: { description: "OVH API application key (for DNS-01 challenge)" },
+      },
+      { group: "caddy", name: "OVH_APPLICATION_SECRET", declaration: {} },
+    ];
+
+    await expect(executeQuery(q.Graph.secrets.ensure(missing), options)).rejects.toThrow(
+      /missing required secrets \(2\):[\s\S]*caddy\/OVH_APPLICATION_KEY   OVH API application key \(for DNS-01 challenge\)[\s\S]*caddy\/OVH_APPLICATION_SECRET[\s\S]*Set them with: PUT \/api\/secrets\/<group>\/<NAME>/,
+    );
+
+    const duplicate: SecretDeclarationEntry[] = [
+      { group: "caddy", name: "KEY", declaration: {} },
+      { group: "caddy", name: "KEY", declaration: {} },
+    ];
+    await expect(executeQuery(q.Graph.secrets.ensure(duplicate), options)).rejects.toThrow(
+      /duplicate secret declaration for caddy\/KEY/,
+    );
+  });
+
+  it("rejects a stale version", async () => {
+    await executeQuery(q.Graph.service.create("hello", hello), options);
+    await executeQuery(q.Graph.service.update("hello", hello, { version: 1 }), options);
+
+    await expect(
+      executeQuery(q.Graph.service.update("hello", hello, { version: 1 }), options),
+    ).rejects.toThrow("out of sequence");
+  });
+
+  it("validates arguments against the graph", async () => {
+    await expect(
+      executeQuery(q.Graph.service.inspect(42 as unknown as string), options),
+    ).rejects.toThrow(/inspect|invalid|expected|string/i);
+  });
+
+  it("rejects unknown and revoked tokens", async () => {
+    await expect(
+      executeQuery(q.Graph.meta.version(), { socket: socketPath, token: "not-a-token" }),
+    ).rejects.toThrow(/Unauthorized/);
+
+    tokens.revoke(token);
+    await expect(executeQuery(q.Graph.meta.version(), options)).rejects.toThrow(/Unauthorized/);
+  });
+
+  it("routes meta.log to the run's log sink", async () => {
+    const log = vi.fn();
+    const logToken = tokens.mint({ id: "run-2", commit: "beef", log });
+    const logOptions = { socket: socketPath, token: logToken };
+
+    await expect(
+      executeQuery(q.Graph.meta.log("info", "created hello"), logOptions),
+    ).resolves.toBeNull();
+    expect(log).toHaveBeenCalledWith("info", "created hello");
+  });
+
+  it("refuses to bind a socket another controller is serving", async () => {
+    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
+
+    await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(
+      /already listening/,
+    );
+  });
+});

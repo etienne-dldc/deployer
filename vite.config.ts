@@ -1,15 +1,25 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
-const ssh2Stub = fileURLToPath(new URL("./controller/docker/ssh2-stub.ts", import.meta.url));
+const fromRoot = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const ssh2Stub = fromRoot("./packages/controller/src/docker/ssh2-stub.ts");
+const tsconfig = fromRoot("./tsconfig.json");
+const workspaceAlias = {
+  "@dldc/deployer-sdk": fromRoot("./packages/sdk/src/index.ts"),
+  "@dldc/deployer-artifact": fromRoot("./packages/artifact/src/index.ts"),
+};
 
 export default defineConfig({
+  resolve: {
+    alias: workspaceAlias,
+  },
+
   test: {
     include: [
-      "artifact/**/*.test.ts",
-      "cli/**/*.test.ts",
-      "sdk/**/*.test.ts",
-      "controller/**/*.test.ts",
+      "packages/artifact/**/*.test.ts",
+      "packages/cli/**/*.test.ts",
+      "packages/sdk/**/*.test.ts",
+      "packages/controller/**/*.test.ts",
       "scripts/**/*.test.ts",
     ],
     environment: "node",
@@ -21,7 +31,7 @@ export default defineConfig({
       ".github/**",
       "build/**",
       "coverage/**",
-      "dist/**",
+      "**/dist/**",
       "node_modules/**",
       "pnpm-lock.yaml",
     ],
@@ -40,10 +50,12 @@ export default defineConfig({
   pack: [
     {
       name: "sdk",
+      cwd: fromRoot("./packages/sdk"),
+      tsconfig,
       entry: {
-        index: "sdk/index.ts",
+        index: "src/index.ts",
       },
-      outDir: "dist/sdk",
+      outDir: "dist",
       format: ["esm"],
       dts: true,
       sourcemap: true,
@@ -54,18 +66,32 @@ export default defineConfig({
     },
     {
       name: "controller",
+      cwd: fromRoot("./packages/controller"),
+      tsconfig,
       entry: {
-        main: "controller/main.ts",
+        main: "src/main.ts",
       },
-      outDir: "dist/controller",
+      outDir: "dist",
       format: ["esm"],
       dts: false,
       sourcemap: true,
-      clean: true,
+      // The harness builds into dist/harness in parallel (`vp pack`); keep that
+      // subdirectory when cleaning the controller output.
+      clean: ["dist/**", "!dist/harness", "!dist/harness/**"],
       deps: {
         // The controller image is self-contained: shared runtime dependencies
         // are bundled, and the emitted code must not import an external package.
-        alwaysBundle: ["@dldc/ts-api", "@dldc/ts-api/server"],
+        alwaysBundle: [
+          "@dldc/deployer-artifact",
+          "@dldc/ts-api",
+          "@dldc/ts-api/*",
+          "@hono/node-server",
+          "@hono/node-server/*",
+          "dockerode",
+          "dockerode/*",
+          "hono",
+          "hono/*",
+        ],
         onlyBundle: false,
         onlyImport: [],
       },
@@ -73,13 +99,16 @@ export default defineConfig({
         // docker-modem imports ssh2 (and its native binding) eagerly; the
         // controller only supports a local Unix socket.
         ssh2: ssh2Stub,
+        ...workspaceAlias,
       },
     },
     {
       name: "harness",
+      cwd: fromRoot("./packages/controller"),
+      tsconfig,
       entry: {
         // The runner image and `HARNESS_PATH` both expect harness.mjs.
-        harness: "controller/harness.ts",
+        harness: "src/harness.ts",
       },
       outDir: "dist/harness",
       format: ["esm"],
@@ -88,26 +117,34 @@ export default defineConfig({
       clean: true,
       deps: {
         // Runs inside the runner image: node builtins only.
-        alwaysBundle: [],
+        alwaysBundle: ["@dldc/deployer-artifact"],
         onlyBundle: false,
         onlyImport: [],
+      },
+      alias: {
+        ...workspaceAlias,
       },
     },
     {
       name: "cli",
+      cwd: fromRoot("./packages/cli"),
+      tsconfig,
       entry: {
-        main: "cli/main.ts",
+        main: "src/main.ts",
       },
-      outDir: "dist/cli",
+      outDir: "dist",
       format: ["esm"],
       dts: false,
       sourcemap: true,
       clean: true,
       deps: {
         // The published CLI must not depend on anything but node builtins.
-        alwaysBundle: [],
+        alwaysBundle: ["@dldc/deployer-artifact"],
         onlyBundle: false,
         onlyImport: [],
+      },
+      alias: {
+        ...workspaceAlias,
       },
     },
   ],

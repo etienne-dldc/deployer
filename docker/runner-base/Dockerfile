@@ -5,7 +5,7 @@
 # `pnpm base:build` whenever the harness changes.
 FROM node:26-slim
 
-COPY dist/harness /opt/deployer
+COPY packages/controller/dist/harness /opt/deployer
 
 # The run container starts with User 1000:1000 and WorkingDir /deploy; the
 # controller passes both, so nothing is declared here.

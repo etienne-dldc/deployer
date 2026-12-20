@@ -13,15 +13,11 @@
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "paths": {
+      "@dldc/deployer-sdk": ["./packages/sdk/src/index.ts"],
+      "@dldc/deployer-artifact": ["./packages/artifact/src/index.ts"]
+    }
   },
-  "include": [
-    "artifact/**/*.ts",
-    "sdk/**/*.ts",
-    "controller/**/*.ts",
-    "cli/**/*.ts",
-    "scripts/**/*.ts",
-    "scripts/**/*.mts",
-    "vite.config.ts"
-  ]
+  "include": ["packages/**/*.ts", "scripts/**/*.ts", "scripts/**/*.mts", "vite.config.ts"]
 }

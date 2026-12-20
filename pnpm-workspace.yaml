@@ -1,4 +1,7 @@
-# Single-package repository. This file only carries pnpm build approvals.
+packages:
+  - packages/*
+
+# pnpm build approvals.
 allowBuilds:
   cpu-features: false
   esbuild: true

@@ -10,12 +10,16 @@ RUN npm install -g pnpm@12.14.0
 WORKDIR /app
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/artifact/package.json ./packages/artifact/package.json
+COPY packages/sdk/package.json ./packages/sdk/package.json
+COPY packages/controller/package.json ./packages/controller/package.json
+COPY packages/cli/package.json ./packages/cli/package.json
 RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json vite.config.ts ./
-COPY controller ./controller
-COPY sdk ./sdk
-COPY artifact ./artifact
+COPY packages/artifact ./packages/artifact
+COPY packages/sdk ./packages/sdk
+COPY packages/controller ./packages/controller
 RUN pnpm build:controller
 
 FROM node:26-slim AS runtime
@@ -36,7 +40,7 @@ ENV NODE_ENV=production
 
 WORKDIR /app
 
-COPY --from=build /app/dist/controller ./dist
+COPY --from=build /app/packages/controller/dist ./dist
 
 EXPOSE 8787
 VOLUME ["/app/.deployer"]

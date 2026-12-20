@@ -1,0 +1,43 @@
+{
+  "name": "@dldc/deployer-sdk",
+  "version": "0.4.0",
+  "description": "SDK for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
+  "keywords": [
+    "deployer",
+    "deployment",
+    "docker",
+    "swarm"
+  ],
+  "homepage": "https://github.com/etienne-dldc/deployer#readme",
+  "bugs": {
+    "url": "https://github.com/etienne-dldc/deployer/issues"
+  },
+  "license": "MIT",
+  "author": "Etienne Dldc <e.deladonchamps@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/etienne-dldc/deployer.git"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "devDependencies": {
+    "@dldc/ts-api": "^5.0.0"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  }
+}

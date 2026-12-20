@@ -1,8 +1,8 @@
 {
-  "name": "@dldc/deployer-sdk",
+  "name": "@dldc/deployer-workspace",
   "version": "0.4.0",
   "private": true,
-  "description": "SDK for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
+  "description": "Monorepo for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
   "keywords": [
     "deployer",
     "deployment",
@@ -19,39 +19,20 @@
     "type": "git",
     "url": "git+https://github.com/etienne-dldc/deployer.git"
   },
-  "files": [
-    "dist/sdk"
-  ],
   "type": "module",
-  "sideEffects": false,
-  "types": "./dist/sdk/index.d.mts",
-  "exports": {
-    ".": {
-      "types": "./dist/sdk/index.d.mts",
-      "default": "./dist/sdk/index.mjs"
-    }
-  },
-  "publishConfig": {
-    "access": "public",
-    "directory": "build/npm",
-    "registry": "https://registry.npmjs.org"
-  },
   "scripts": {
-    "dev": "tsx watch controller/main.ts",
-    "build": "rm -rf dist build && vp pack && pnpm copy:schema && pnpm stage:sdk && pnpm stage:cli",
+    "dev": "tsx watch packages/controller/src/main.ts",
+    "build": "rm -rf build packages/sdk/dist packages/controller/dist packages/cli/dist && vp pack && pnpm copy:schema",
     "build:sdk": "vp pack -F sdk",
     "build:controller": "vp pack -F controller && pnpm copy:schema",
     "build:cli": "vp pack -F cli",
     "build:harness": "vp pack -F harness",
-    "copy:schema": "cp sdk/graph.ts dist/controller/graph.ts",
-    "stage:sdk": "tsx scripts/stage-sdk.ts",
-    "stage:cli": "tsx scripts/stage-cli.ts",
-    "pack:sdk": "pnpm build:sdk && pnpm stage:sdk",
-    "pack:cli": "pnpm build:cli && pnpm stage:cli",
-    "pack:tarball": "cd build/npm && npm pack",
-    "publish:sdk": "pnpm pack:sdk && cd build/npm && npm publish --access public",
-    "publish:cli": "pnpm pack:cli && cd build/cli && npm publish --access public",
-    "bootstrap:cli": "pnpm pack:cli && cd build/cli && npm pkg set version=0.0.0 && npm publish --access public",
+    "copy:schema": "cp packages/sdk/src/graph.ts packages/controller/dist/graph.ts",
+    "pack:sdk": "pnpm build:sdk && mkdir -p build/sdk && cd packages/sdk && npm pack --pack-destination ../../build/sdk",
+    "pack:cli": "pnpm build:cli && mkdir -p build/cli && cd packages/cli && npm pack --pack-destination ../../build/cli",
+    "publish:sdk": "pnpm build:sdk && cd packages/sdk && npm publish --access public",
+    "publish:cli": "pnpm build:cli && cd packages/cli && npm publish --access public",
+    "bootstrap:cli": "pnpm build:cli && cd packages/cli && backup=$(mktemp) && cp package.json \"$backup\" && trap 'cp \"$backup\" package.json; rm -f \"$backup\"' EXIT INT TERM && npm pkg set version=0.0.0 && npm publish --access public",
     "check": "vp check",
     "lint": "vp lint",
     "fmt": "vp fmt",
@@ -61,16 +42,11 @@
     "base:build": "pnpm build:harness && docker build -f docker/runner-base/Dockerfile -t deployer-runner-base:dev .",
     "docker:build": "docker build -t ghcr.io/etienne-dldc/deployer:dev .",
     "bootstrap:server": "bash scripts/bootstrap-server.sh",
-    "deploy": "tsx cli/main.ts deploy",
-    "deployer": "tsx cli/main.ts"
+    "deploy": "tsx packages/cli/src/main.ts deploy",
+    "deployer": "tsx packages/cli/src/main.ts"
   },
   "devDependencies": {
-    "@dldc/ts-api": "^5.0.0",
-    "@hono/node-server": "^2.1.5",
-    "@types/dockerode": "^4.0.2",
     "@types/node": "^24.0.0",
-    "dockerode": "^5.0.1",
-    "hono": "^4.13.13",
     "tsx": "^4.19.0",
     "typescript": "^6.0.3",
     "vite-plus": "^1.1.0",

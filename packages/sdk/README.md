@@ -1,0 +1,16 @@
+# @dldc/deployer-sdk
+
+Types-only SDK for deploy packages targeting [`@dldc/deployer`](https://github.com/etienne-dldc/deployer), the code-as-deployment engine for Docker Swarm.
+
+Deploy code imports the SDK with `import type`, so the import is erased at build time and the deploy package needs no `node_modules`.
+
+```ts
+import type { DeployContext } from "@dldc/deployer-sdk";
+
+export default async function deploy({ service, wait, log, equal, run }: DeployContext) {
+  log.info(`deploying run ${run.id}`);
+  // ...
+}
+```
+
+See the [repository README](https://github.com/etienne-dldc/deployer#readme) for the deploy package contract and the full `DeployContext` API.

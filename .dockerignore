@@ -6,8 +6,8 @@ plans
 node_modules
 **/node_modules
 **/dist
-# The runner base image copies the built harness from dist/.
-!dist/harness
-!dist/harness/**
+# The runner base image copies the built harness from packages/controller/dist/harness/.
+!packages/controller/dist/harness
+!packages/controller/dist/harness/**
 coverage
 .DS_Store

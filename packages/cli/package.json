@@ -1,0 +1,36 @@
+{
+  "name": "@dldc/deployer-cli",
+  "version": "0.4.0",
+  "description": "Deploy a package to @dldc/deployer — the code-as-deployment engine for Docker Swarm",
+  "keywords": [
+    "cli",
+    "deployer",
+    "deployment",
+    "docker",
+    "swarm"
+  ],
+  "homepage": "https://github.com/etienne-dldc/deployer#readme",
+  "bugs": {
+    "url": "https://github.com/etienne-dldc/deployer/issues"
+  },
+  "license": "MIT",
+  "author": "Etienne Dldc <e.deladonchamps@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/etienne-dldc/deployer.git"
+  },
+  "bin": {
+    "deployer": "./dist/main.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "engines": {
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+  }
+}

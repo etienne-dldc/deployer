@@ -29,18 +29,18 @@ jobs:
 
       - run: vp test run
 
-      - name: Check tag matches package version
+      - name: Check tag matches SDK package version
         run: |
           node -e '
-            const pkg = require("./package.json");
+            const pkg = require("./packages/sdk/package.json");
             const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
             if (pkg.version !== tag) {
-              console.error(`Tag v${tag} does not match package version ${pkg.version}`);
+              console.error(`Tag v${tag} does not match @dldc/deployer-sdk version ${pkg.version}`);
               process.exit(1);
             }
           '
 
-      - run: pnpm pack:sdk
+      - run: pnpm build:sdk
 
       - run: npm publish --access public
-        working-directory: build/npm
+        working-directory: packages/sdk

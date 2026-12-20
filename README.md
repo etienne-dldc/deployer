@@ -7,15 +7,14 @@ whose default export is a deploy function**, executed once against the live
 system inside a hardened container. Every deploy is a git commit in the
 controller's history, and the package that ran is the package in that commit.
 
-This repository contains:
+This repository is a pnpm workspace monorepo:
 
 | Path | What |
 | --- | --- |
-| `controller` | Hono controller: the HTTP apply endpoint, the deploy history, and the Docker/Swarm side. |
-| `artifact` | Package format: gzip/tar parsing, contract validation, extraction. Shared by the controller and the CLI. |
-| `harness` | In `controller/`: the tiny runner entry that imports a package and calls its default export with a `DeployContext`. |
-| `sdk` | **Types only.** `DeployContext`, `ServiceConfig` and friends. |
-| `cli` | `@dldc/deployer-cli`: validates a `.tgz` and streams it over SSH. |
+| `packages/controller` | Private `@dldc/deployer-controller`: Hono controller (HTTP apply endpoint, deploy history, Docker/Swarm side) plus the harness entry that runs deploy packages. Bundles to self-contained outputs. |
+| `packages/artifact` | Private `@dldc/deployer-artifact`: package format — gzip/tar parsing, contract validation, extraction. Shared by the controller and the CLI and bundled into both. |
+| `packages/sdk` | `@dldc/deployer-sdk`: **types only.** `DeployContext`, `ServiceConfig` and friends. |
+| `packages/cli` | `@dldc/deployer-cli`: validates a `.tgz` and streams it over SSH. |
 | `examples/hello` | A working deploy package: reconciles one whoami service on `:8081`. |
 | `docker/runner-base` | The image that runs deploy packages (Node + harness only). |
 | `plans/` | Architecture and design notes. |
@@ -77,8 +76,13 @@ Rules enforced by both the CLI and the controller:
 pnpm install
 pnpm check        # format, lint, type-check
 pnpm test
-pnpm build        # controller + harness + sdk + cli, staged in build/npm and build/cli
+pnpm build        # sdk + controller + harness + cli into packages/*/dist
 ```
+
+`pnpm build:sdk`, `build:controller`, `build:harness` and `build:cli` build
+individual targets. The controller build copies the SDK schema source to
+`packages/controller/dist/graph.ts`; the harness builds to
+`packages/controller/dist/harness/`.
 
 Run the controller locally:
 
@@ -581,10 +585,10 @@ too and produces a smaller artifact.
 pnpm add -D @dldc/deployer-sdk
 ```
 
-The wire contract is still the ts-api `Graph` in `sdk/graph.ts`; the harness
-implements `DeployContext` on top of it inside the run container, and the
-controller uses the same file as its resolver schema. The build copies it to
-`dist/controller/graph.ts` for the deployed image.
+The wire contract is still the ts-api `Graph` in `packages/sdk/src/graph.ts`;
+the harness implements `DeployContext` on top of it inside the run container,
+and the controller uses the same file as its resolver schema. The build copies
+it to `packages/controller/dist/graph.ts` for the deployed image.
 
 ## Publishing
 
@@ -594,11 +598,15 @@ One version, one `v*` tag, two packages, both with npm
 
 | Package | Folder | Workflow |
 | --- | --- | --- |
-| `@dldc/deployer-sdk` | `build/npm` | `publish-sdk.yml` |
-| `@dldc/deployer-cli` | `build/cli` | `publish-cli.yml` |
+| `@dldc/deployer-sdk` | `packages/sdk` | `publish-sdk.yml` |
+| `@dldc/deployer-cli` | `packages/cli` | `publish-cli.yml` |
+
+The package manifests in `packages/sdk` and `packages/cli` are canonical and
+published directly from their directories; the workflows check the `v*` tag
+against each package's `version`.
 
 ```sh
-pnpm build && pnpm pack:sdk && pnpm pack:cli   # inspect both before tagging
+pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
 git tag v0.4.0 && git push origin v0.4.0
 ```
 
@@ -619,7 +627,7 @@ bootstraps the name with a throwaway version:
 
 ```sh
 npm login
-pnpm bootstrap:cli        # publishes @dldc/deployer-cli@0.0.0
+pnpm bootstrap:cli        # builds, temporarily sets 0.0.0, and publishes @dldc/deployer-cli
 ```
 
 Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
