@@ -88,7 +88,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and `/api/secrets` |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets` and the operator UI's API calls |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
@@ -273,15 +273,92 @@ Set them with: PUT /api/secrets/<group>/<NAME>
 
 All secrets endpoints require `authorization: Bearer $DEPLOYER_TOKEN`
 (`401 {"error":"unauthorized"}` otherwise). Validation errors are `400` and
-unknown groups or names are `404`, each with `{"error":"…"}`.
+unknown groups or names on the editing routes are `404`, each with
+`{"error":"…"}`.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
 | `GET` | `/api/secrets` | Sorted groups/variables with status (`set`, `default` or `missing`), required `missing` list and `undeclared` list. `value` is returned only when `secret: false` and a value resolves. |
+| `GET` | `/api/secrets/backup` | Versioned plaintext backup of every stored value, including undeclared values. |
+| `POST` | `/api/secrets/restore` | Validate and merge a versioned backup into the store; returns `{ restored, view }`. |
 | `PUT` | `/api/secrets/:group/:name` | Set one value; body `{"value":"…"}`. Validates and stores the value, returns the variable view. |
 | `DELETE` | `/api/secrets/:group/:name` | Clear the stored value (declaration metadata stays); returns the variable view, falling back to a default if declared. |
 | `POST` | `/api/secrets/:group/:name/generate` | Replace a value with a fresh generated one; `400` unless declared with `generate: true`. |
 | `PUT` | `/api/secrets/:group` | Set many values atomically; body `{"values":{"NAME":"…"}}`. Every name and value is validated before anything is written. |
+
+### Operator UI
+
+The controller serves a self-contained operator page at `GET /` (public HTML
+with no embedded data or secrets). Reach it through a loopback tunnel; the page
+asks for the bearer token, keeps it in `sessionStorage` (never in the URL), and
+uses authenticated `fetch` calls for all API requests:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 root@<host> &
+TOKEN="$(ssh root@<host> sudo cat /etc/deployer/token)"
+# Open http://127.0.0.1:8787/ and enter the token from above.
+```
+
+The page shows declared groups/variables with status, description and
+required/secret/generate badges; lets you set values (secret values use a
+password input), generate values where declared, and clear stored values;
+downloads and restores backups after confirmation; and lists live services
+(`name`, `image`, `replicas`, `toDelete`). `GET /api/secrets` still hides
+`secret: true` values; plaintext is only returned by the authenticated backup
+endpoint (and in value-setting responses for `secret: false` declarations).
+
+### Secrets backup and restore
+
+`GET /api/secrets/backup` returns every stored value, including values no longer
+declared, as a versioned JSON document:
+
+```json
+{
+  "version": 1,
+  "groups": {
+    "app": {
+      "NUMBER": "42",
+      "SECRET": "plaintext-secret"
+    },
+    "old": {
+      "KEPT": "legacy-value"
+    }
+  }
+}
+```
+
+**A backup contains plaintext secret values. Store and transfer it as sensitive
+material (for example `chmod 600` and remove it when done).**
+
+With the loopback tunnel from above:
+
+```sh
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8787/api/secrets/backup \
+  -o deployer-secrets-backup.json
+chmod 600 deployer-secrets-backup.json
+
+curl -fsS -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  --data-binary @deployer-secrets-backup.json \
+  http://127.0.0.1:8787/api/secrets/restore
+```
+
+Restore validates the whole backup before writing anything: `version` must be
+`1`, group and variable names must be safe (no path traversal or invalid env
+names), values must be strings without newlines/NUL, and values for currently
+declared variables must satisfy those declarations. Invalid payloads return
+`400` and leave the store unchanged. Restore is a merge serialized with applies
+and other secret writes: matching stored values are overwritten, stored values
+not present in the backup are preserved, and undeclared values from the backup
+are restored to their `<group>.env` file and reported in `undeclared` (they are
+not injected into services until declared again). The response contains a
+summary and the current view:
+
+```json
+{ "restored": { "groups": 2, "variables": 3 }, "view": { "…": "current /api/secrets view" } }
+```
 
 ## Bootstrap a fresh server
 
@@ -366,7 +443,9 @@ the run logs to stdout, and exits non-zero unless `result.status` is `success`.
    declares secrets is expected to fail with `missing required secrets`; the
    declarations are still persisted.
 3. Inspect and set missing secrets through a loopback tunnel (the deploy SSH key
-   cannot call the API; you need your admin SSH access):
+   cannot call the API; you need your admin SSH access). Open
+   `http://127.0.0.1:8787/` after establishing the tunnel and enter the token
+   from `/etc/deployer/token`, or use curl:
 
    ```sh
    ssh -N -L 8787:127.0.0.1:8787 root@<host> &
@@ -379,7 +458,7 @@ the run logs to stdout, and exits non-zero unless `result.status` is `success`.
    ```
 
    Repeat for each `missing` entry (or `PUT /api/secrets/<group>` to set a
-   whole group).
+   whole group, or use the [operator UI](#operator-ui)).
 4. Re-run the last stored package without rebuilding:
 
    ```sh

@@ -218,6 +218,119 @@ describe("SecretsStore", () => {
     expect(view.undeclared).toEqual(["caddy/DROP", "caddy/KEEP"]);
   });
 
+  it("backs up and restores into an empty store before declarations exist", async () => {
+    const declarations: SecretDeclarations = {
+      app: {
+        A: { description: "A value", secret: false, required: false },
+        B: { type: "number", secret: false, required: false },
+      },
+      old: { LEGACY: { secret: false, required: false } },
+    };
+    await store.ensure(declarations);
+    await store.setValue("app", "A", "alpha");
+    await store.setValue("app", "B", "2");
+    await store.setValue("old", "LEGACY", "old-value");
+    await store.ensure({
+      app: {
+        A: { description: "A value", secret: false, required: false },
+        B: { type: "number", secret: false, required: false },
+      },
+    });
+
+    const backup = await store.backup();
+    expect(backup).toEqual({
+      version: 1,
+      groups: {
+        app: { A: "alpha", B: "2" },
+        old: { LEGACY: "old-value" },
+      },
+    });
+
+    const freshDir = join(directory, "fresh-secrets");
+    const fresh = new SecretsStore(freshDir);
+    const restored = await fresh.restore(backup);
+    expect(restored.restored).toEqual({ groups: 2, variables: 3 });
+    expect(restored.view.undeclared).toEqual(["app/A", "app/B", "old/LEGACY"]);
+    expect((await stat(freshDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(freshDir, "app.env"))).mode & 0o777).toBe(0o600);
+
+    const snapshot = await fresh.ensure({
+      app: {
+        A: { description: "A value", secret: false, required: false },
+        B: { type: "number", secret: false, required: false },
+      },
+    });
+    expect(snapshot.values).toEqual({ app: { A: "alpha", B: "2" } });
+    expect(snapshot.undeclared).toEqual(["old/LEGACY"]);
+    const envFile = await readFile(join(freshDir, "app.env"), "utf8");
+    expect(envFile).toContain("# @description A value");
+    expect(envFile).toContain("A=alpha");
+  });
+
+  it("restores as a merge, preserving values and undeclared metadata not in the backup", async () => {
+    await store.ensure({
+      app: {
+        REPLACED: { secret: false, required: false },
+        KEPT: { secret: false, required: false },
+      },
+      legacy: {
+        EXTRA: { description: "Legacy extra", secret: false, required: false },
+      },
+    });
+    await store.setValue("app", "REPLACED", "before");
+    await store.setValue("app", "KEPT", "keep-existing");
+    await store.setValue("legacy", "EXTRA", "legacy-value");
+    await store.ensure({
+      app: {
+        REPLACED: { secret: false, required: false },
+        KEPT: { secret: false, required: false },
+      },
+    });
+
+    const restored = await store.restore({
+      version: 1,
+      groups: {
+        app: { REPLACED: "after" },
+        legacy: { EXTRA: "updated-legacy" },
+        newgroup: { NEW: "new-value" },
+      },
+    });
+    expect(restored.restored).toEqual({ groups: 3, variables: 3 });
+    expect(restored.view.undeclared).toEqual(["legacy/EXTRA", "newgroup/NEW"]);
+
+    const backup = await store.backup();
+    expect(backup).toEqual({
+      version: 1,
+      groups: {
+        app: { KEPT: "keep-existing", REPLACED: "after" },
+        legacy: { EXTRA: "updated-legacy" },
+        newgroup: { NEW: "new-value" },
+      },
+    });
+    const legacyEnv = await readFile(join(secretsDir, "legacy.env"), "utf8");
+    expect(legacyEnv).toContain("# @description Legacy extra");
+    expect(legacyEnv).toContain("EXTRA=updated-legacy");
+  });
+
+  it("serializes restores with concurrent value writes", async () => {
+    await store.ensure({
+      app: {
+        A: { secret: false, required: false },
+        B: { secret: false, required: false },
+      },
+    });
+
+    await Promise.all([
+      store.restore({ version: 1, groups: { app: { A: "from-restore" } } }),
+      store.setValue("app", "B", "from-set"),
+    ]);
+
+    await expect(store.backup()).resolves.toEqual({
+      version: 1,
+      groups: { app: { A: "from-restore", B: "from-set" } },
+    });
+  });
+
   it("supports delete defaults, generate overwrites and all-or-nothing bulk updates", async () => {
     const declarations: SecretDeclarations = {
       caddy: {

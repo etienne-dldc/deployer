@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { isAuthorized } from "./auth.ts";
 import type { Config } from "./config.ts";
+import { OPERATOR_UI_HTML } from "./operator-ui.ts";
 import {
   NoDeployHistoryError,
   type ApplyRequest,
@@ -63,6 +64,16 @@ export function createApp(
   };
 
   app.get("/status", (context) => context.text("ok"));
+
+  app.get("/", (context) => {
+    context.header(
+      "content-security-policy",
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    );
+    context.header("x-content-type-options", "nosniff");
+    context.header("referrer-policy", "no-referrer");
+    return context.html(OPERATOR_UI_HTML);
+  });
 
   app.post("/api/apply", async (context) => {
     if (!authorized(context)) {
@@ -150,6 +161,21 @@ export function createApp(
       return context.json({ error: "unauthorized" }, 401);
     }
     return context.json(await secrets.view());
+  });
+
+  app.get("/api/secrets/backup", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json(await secrets.backup());
+  });
+
+  app.post("/api/secrets/restore", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const body = await readJsonBody(context);
+    return context.json(await secrets.restore(body));
   });
 
   app.put("/api/secrets/:group/:name", async (context) => {

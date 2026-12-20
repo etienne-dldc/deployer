@@ -23,6 +23,12 @@ import {
   serializeEnvFile,
   type EnvVariable,
 } from "./env-file.ts";
+import {
+  buildSecretsBackup,
+  parseSecretsBackup,
+  type SecretsBackup,
+  type SecretsRestoreResult,
+} from "./backup.ts";
 import { SecretNotFoundError, SecretValidationError } from "./errors.ts";
 import {
   buildGroupView,
@@ -64,6 +70,19 @@ export class SecretsStore {
   /** Public GET view: declarations + status, missing and undeclared lists. */
   view(): Promise<SecretsView> {
     return this.#exclusive(() => this.#view());
+  }
+
+  /** Export every stored value, including values no longer declared. */
+  backup(): Promise<SecretsBackup> {
+    return this.#exclusive(() => this.#backup());
+  }
+
+  /**
+   * Merge a versioned backup into the store. Matching values are overwritten;
+   * stored values not present in the backup are preserved.
+   */
+  restore(input: unknown): Promise<SecretsRestoreResult> {
+    return this.#exclusive(() => this.#restore(input));
   }
 
   setValue(group: string, name: string, value: string): Promise<SecretVariableView> {
@@ -167,6 +186,74 @@ export class SecretsStore {
       values,
       generated: generated.sort(compareText),
       undeclared,
+    };
+  }
+
+  async #backup(): Promise<SecretsBackup> {
+    return buildSecretsBackup(await this.#readStoredValues());
+  }
+
+  async #restore(input: unknown): Promise<SecretsRestoreResult> {
+    // Validate the entire payload and every declared value before writing any
+    // group file, so a malformed backup never leaves a partial restore.
+    const parsed = parseSecretsBackup(input);
+    const declarations = await this.#readDeclarations();
+    const normalizedBackup = new Map<string, Map<string, string>>();
+
+    for (const [group, variables] of parsed.groups) {
+      const groupDeclarations = Object.hasOwn(declarations, group)
+        ? declarations[group]
+        : undefined;
+      const normalizedVariables = new Map<string, string>();
+
+      for (const [name, value] of variables) {
+        const declaration =
+          groupDeclarations !== undefined && Object.hasOwn(groupDeclarations, name)
+            ? groupDeclarations[name]
+            : undefined;
+        normalizedVariables.set(
+          name,
+          declaration === undefined
+            ? value
+            : normalizeSecretValue(declaration, value, `${group}/${name}`),
+        );
+      }
+      normalizedBackup.set(group, normalizedVariables);
+    }
+
+    let restoredGroups = 0;
+    let restoredVariables = 0;
+
+    for (const [group, incoming] of normalizedBackup) {
+      if (incoming.size === 0) continue;
+      const groupDeclarations = Object.hasOwn(declarations, group)
+        ? declarations[group]!
+        : ({} as NormalizedSecretDeclarations[string]);
+      const groupValues = await this.#readGroupValues(group);
+
+      for (const [name, value] of incoming) {
+        const declaration = Object.hasOwn(groupDeclarations, name)
+          ? groupDeclarations[name]
+          : undefined;
+        const existing = groupValues.get(name);
+        groupValues.set(name, {
+          name,
+          value,
+          metadata:
+            declaration === undefined
+              ? (existing?.metadata ?? {})
+              : metadataForDeclaration(declaration),
+        });
+      }
+
+      await this.#writeGroupFile(group, buildEnvVariables(groupDeclarations, groupValues));
+      restoredGroups += 1;
+      restoredVariables += incoming.size;
+    }
+
+    return {
+      restored: { groups: restoredGroups, variables: restoredVariables },
+      view: await this.#view(),
     };
   }
 
