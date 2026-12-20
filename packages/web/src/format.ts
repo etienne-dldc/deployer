@@ -1,4 +1,5 @@
 import type {
+  PublicDeployResult,
   PublicSecretGroup,
   PublicSecretStatus,
   PublicSecretVariable,
@@ -20,6 +21,11 @@ export function matchesQuery(
 
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return `${String(count)} ${count === 1 ? singular : plural}`;
+}
+
+export function describeRedeployResult(result: PublicDeployResult): string {
+  const commit = result.commit === null ? "no commit" : `commit ${result.commit.slice(0, 7)}`;
+  return `Redeploy ${result.status === "success" ? "succeeded" : "failed"} — ${commit} (run ${result.runId}).`;
 }
 
 export function secretStatusLabel(status: PublicSecretStatus): string {

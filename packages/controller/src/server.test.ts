@@ -246,6 +246,29 @@ describe("controller server", () => {
     await expect(response.json()).resolves.toEqual({ error: "no deploy history to redeploy" });
   });
 
+  it("serves public graph redeploy through the existing redeploy handler", async () => {
+    let received: { message?: string } | undefined;
+    const baseUrl = await startServer(success, async (request) => {
+      received = request;
+      return { runId: "run-graph", commit: "abcdef", status: "success", logs: "redeployed\n" };
+    });
+
+    const response = await fetch(`${baseUrl}/api/graph`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: ["PublicGraph", "redeploy", "last"], args: [] }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      runId: "run-graph",
+      commit: "abcdef",
+      status: "success",
+      logs: "redeployed\n",
+    });
+    expect(received).toEqual({});
+  });
+
   it("returns 404 for every other route", async () => {
     const baseUrl = await startServer();
     const response = await fetch(`${baseUrl}/api/unknown`, { method: "POST" });

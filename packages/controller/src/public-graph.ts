@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type {
+  PublicDeployResult,
   PublicGraph,
   PublicSecretValueInput,
   PublicServiceRemoveResult,
@@ -25,6 +26,9 @@ export interface ServicesApi {
   inspect(name: string): Promise<unknown>;
   remove(name: string): Promise<null>;
 }
+
+/** The existing redeploy handler, shared with `POST /api/redeploy`. */
+export type PublicRedeployHandler = () => Promise<PublicDeployResult>;
 
 /** Raised when a public API operation targets a service Docker does not know. */
 export class ServiceNotFoundError extends Error {
@@ -61,6 +65,7 @@ export function createPublicGraphEngine(
   services: ServicesApi,
   secrets: SecretsStore,
   obsolete: ObsoleteStore,
+  redeploy: PublicRedeployHandler,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource());
   const resolvers: TResolver[] = [
@@ -68,6 +73,7 @@ export function createPublicGraphEngine(
     fn(graph.PublicGraph.services.remove, (_context, [name]) =>
       removeService(services, obsolete, name),
     ),
+    fn(graph.PublicGraph.redeploy.last, () => redeploy()),
     fn(graph.PublicGraph.secrets.view, () => secrets.view()),
     fn(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>
       secrets.setValue(group, name, value),

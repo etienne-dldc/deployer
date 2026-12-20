@@ -60,6 +60,27 @@ describe("execute", () => {
     expect(requests[0]?.init?.body).toBeDefined();
   });
 
+  it("posts the redeploy.last envelope and preserves failed run results", async () => {
+    const result = {
+      runId: "run-2",
+      commit: null,
+      status: "failed",
+      logs: "redeploy failed\n",
+    } as const;
+    const { fetchImpl, requests } = mockFetch(() => jsonResponse(result));
+
+    await expect(execute(graph.PublicGraph.redeploy.last(), { fetchImpl })).resolves.toEqual(
+      result,
+    );
+
+    const body = requests[0]?.init?.body;
+    expect(typeof body).toBe("string");
+    expect(JSON.parse(body as string)).toEqual({
+      path: ["PublicGraph", "redeploy", "last"],
+      args: [],
+    });
+  });
+
   it("normalizes JSON error responses into ApiError", async () => {
     const { fetchImpl } = mockFetch(() =>
       jsonResponse({ error: 'service "ghost" not found' }, 404),

@@ -10,6 +10,7 @@ describe("PublicGraph", () => {
 
     expect(graph.PublicGraph.services.list).toBeDefined();
     expect(graph.PublicGraph.services.remove).toBeDefined();
+    expect(graph.PublicGraph.redeploy.last).toBeDefined();
     expect(graph.PublicGraph.secrets.view).toBeDefined();
     expect(graph.PublicGraph.secrets.setValue).toBeDefined();
     expect(graph.PublicGraph.secrets.deleteValue).toBeDefined();
@@ -24,6 +25,11 @@ describe("PublicGraph", () => {
     expect(services?.kind).toBe("namespace");
     if (services?.kind === "namespace") {
       expect(services.children.map((child) => child.name)).toEqual(["list", "remove"]);
+    }
+    const redeploy = api.entries[0]?.children.find((child) => child.name === "redeploy");
+    expect(redeploy?.kind).toBe("namespace");
+    if (redeploy?.kind === "namespace") {
+      expect(redeploy.children.map((child) => child.name)).toEqual(["last"]);
     }
     const secrets = api.entries[0]?.children.find((child) => child.name === "secrets");
     expect(secrets?.kind).toBe("namespace");

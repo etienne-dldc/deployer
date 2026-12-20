@@ -20,6 +20,15 @@ export interface PublicServiceRemoveResult {
   deleted: boolean;
 }
 
+export type PublicDeployStatus = "success" | "failed";
+
+export interface PublicDeployResult {
+  runId: string;
+  commit: string | null;
+  status: PublicDeployStatus;
+  logs: string;
+}
+
 export interface PublicSecretVariable {
   name: string;
   description?: string;
@@ -64,6 +73,10 @@ export interface PublicGraph {
     list: () => PublicServiceSummary[];
     /** Remove one service and drop it from the obsolete set. */
     remove: (name: string) => PublicServiceRemoveResult;
+  };
+  redeploy: {
+    /** Re-apply the last stored package, same as `POST /api/redeploy`. */
+    last: () => PublicDeployResult;
   };
   secrets: {
     /** Declarations and statuses; secret values are never returned. */

@@ -1,17 +1,59 @@
+import { useState } from "react";
 import * as stylex from "@stylexjs/stylex";
 import { Banner, Button, Card, Heading, Text } from "@astryxdesign/core";
 import type { PublicServiceSummary } from "@dldc/deployer-api";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { describeError, secretsViewQueryOptions, servicesListQueryOptions } from "../api.ts";
-import { pluralize, summarizeSecrets } from "../format.ts";
+import {
+  describeError,
+  execute,
+  publicGraph,
+  queryKeys,
+  secretsViewQueryOptions,
+  servicesListQueryOptions,
+} from "../api.ts";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { LiveFeedback } from "../components/Feedback.tsx";
+import { describeRedeployResult, pluralize, summarizeSecrets } from "../format.ts";
 import { styles } from "../ui.ts";
 
 const linkClass = stylex.props(styles.link).className;
 
 export function OverviewPage() {
+  const queryClient = useQueryClient();
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [isRedeployOpen, setIsRedeployOpen] = useState(false);
+  const [redeployError, setRedeployError] = useState<string | null>(null);
+
   const servicesQuery = useQuery(servicesListQueryOptions);
   const secretsQuery = useQuery(secretsViewQueryOptions);
+
+  async function refreshAfterRedeploy() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.services }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.secrets }),
+    ]);
+  }
+
+  const redeployMutation = useMutation({
+    mutationFn: async () => {
+      const result = await execute(publicGraph.redeploy.last());
+      if (result.status === "failed") {
+        throw new Error(describeRedeployResult(result));
+      }
+      return result;
+    },
+    onSuccess: async (result) => {
+      await refreshAfterRedeploy();
+      setIsRedeployOpen(false);
+      setRedeployError(null);
+      setFeedback(describeRedeployResult(result));
+    },
+    onError: async (error) => {
+      await refreshAfterRedeploy();
+      setRedeployError(describeError(error));
+    },
+  });
 
   const services = servicesQuery.data;
   const secretsView = secretsQuery.data;
@@ -24,6 +66,22 @@ export function OverviewPage() {
     void secretsQuery.refetch();
   }
 
+  function openRedeploy() {
+    setFeedback(null);
+    setRedeployError(null);
+    setIsRedeployOpen(true);
+  }
+
+  async function confirmRedeploy() {
+    setFeedback(null);
+    setRedeployError(null);
+    try {
+      await redeployMutation.mutateAsync();
+    } catch {
+      // `onError` displays the failure in the confirmation dialog.
+    }
+  }
+
   return (
     <>
       <div {...stylex.props(styles.pageHeader)}>
@@ -34,8 +92,13 @@ export function OverviewPage() {
             or change either area.
           </Text>
         </div>
-        <Button label="Refresh" variant="secondary" isLoading={isRefreshing} onClick={refresh} />
+        <div {...stylex.props(styles.inlineActions)}>
+          <Button label="Refresh" variant="secondary" isLoading={isRefreshing} onClick={refresh} />
+          <Button label="Redeploy last package" variant="primary" onClick={openRedeploy} />
+        </div>
       </div>
+
+      <LiveFeedback message={feedback} />
 
       <div {...stylex.props(styles.cardGrid)}>
         <Card>
@@ -185,6 +248,29 @@ export function OverviewPage() {
           </Card>
         ) : null}
       </div>
+
+      {isRedeployOpen ? (
+        <ConfirmDialog
+          title="Redeploy last package?"
+          description={
+            <span>
+              Re-apply the last stored package? This runs the same redeploy as the CLI and may roll
+              or update live Swarm services. It can take up to the controller run timeout.
+            </span>
+          }
+          confirmLabel="Redeploy last package"
+          pendingLabel="Redeploying…"
+          isPending={redeployMutation.isPending}
+          error={redeployError}
+          onConfirm={() => void confirmRedeploy()}
+          onClose={() => {
+            if (!redeployMutation.isPending) {
+              setIsRedeployOpen(false);
+              setRedeployError(null);
+            }
+          }}
+        />
+      ) : null}
     </>
   );
 }

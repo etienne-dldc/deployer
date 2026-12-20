@@ -3,9 +3,15 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PublicDeployResult } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
 import type { Config } from "./config.ts";
-import { createPublicGraphEngine, type ServicesApi } from "./public-graph.ts";
+import { NoDeployHistoryError } from "./pipeline/apply.ts";
+import {
+  createPublicGraphEngine,
+  type PublicRedeployHandler,
+  type ServicesApi,
+} from "./public-graph.ts";
 import type { ApplyHandler } from "./server.ts";
 import { createServer } from "./server.ts";
 import { SecretsStore } from "./secrets/store.ts";
@@ -16,6 +22,13 @@ const success: ApplyHandler = async () => ({
   commit: "c0ffee",
   status: "success",
   logs: "hello\n",
+});
+
+const successRedeploy: PublicRedeployHandler = async () => ({
+  runId: "redeploy-1",
+  commit: "c0ffee",
+  status: "success",
+  logs: "redeployed\n",
 });
 
 const servers: ReturnType<typeof createServer>[] = [];
@@ -60,6 +73,7 @@ async function startGraphServer(
     obsolete?: string[];
     provider?: ServicesApi;
     declarations?: SecretDeclarations;
+    redeploy?: PublicRedeployHandler;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
@@ -79,7 +93,8 @@ async function startGraphServer(
   }
   const fake = fakeServices(options.services);
   const provider = options.provider ?? fake.api;
-  const { engine } = createPublicGraphEngine(provider, secrets, obsolete);
+  const redeploy = options.redeploy ?? successRedeploy;
+  const { engine } = createPublicGraphEngine(provider, secrets, obsolete, redeploy);
   const server = createServer(config, success, secrets, provider, obsolete, undefined, engine);
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
@@ -150,6 +165,49 @@ describe("POST /api/graph", () => {
     const missing = await graph(baseUrl, ["PublicGraph", "services", "remove"], ["ghost"]);
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: 'service "ghost" not found' });
+  });
+
+  it("redeploys the last stored package without auth and returns the run result", async () => {
+    const result: PublicDeployResult = {
+      runId: "run-redeploy",
+      commit: "abcdef1234567890",
+      status: "success",
+      logs: "redeploy started\nredeploy succeeded\n",
+    };
+    const redeploy = vi.fn(async (): Promise<PublicDeployResult> => result);
+    const { baseUrl } = await startGraphServer({ redeploy });
+
+    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.body).toEqual(result);
+    expect(redeploy).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns failed redeploy results with their existing status and logs", async () => {
+    const result: PublicDeployResult = {
+      runId: "run-failed",
+      commit: null,
+      status: "failed",
+      logs: "redeploy started\nredeploy failed\n",
+    };
+    const { baseUrl } = await startGraphServer({ redeploy: async () => result });
+
+    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(result);
+  });
+
+  it("maps public graph redeploy with no history to a 400 error", async () => {
+    const { baseUrl } = await startGraphServer({
+      redeploy: async () => {
+        throw new NoDeployHistoryError();
+      },
+    });
+
+    const response = await graph(baseUrl, ["PublicGraph", "redeploy", "last"]);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "no deploy history to redeploy" });
   });
 
   it("serves secrets view, single writes, generation and bulk writes without auth", async () => {

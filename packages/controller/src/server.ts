@@ -59,19 +59,21 @@ export function createApp(
     return services;
   };
 
-  let publicEngine = publicGraphEngine;
-  const requirePublicGraphEngine = (): TEngine => {
-    if (publicEngine === undefined) {
-      publicEngine = createPublicGraphEngine(requireServices(), secrets, obsolete).engine;
-    }
-    return publicEngine;
-  };
-
   const requireRedeploy = (): RedeployHandler => {
     if (redeploy === undefined) {
       throw new Error("redeploy API is not configured");
     }
     return redeploy;
+  };
+
+  let publicEngine = publicGraphEngine;
+  const requirePublicGraphEngine = (): TEngine => {
+    if (publicEngine === undefined) {
+      publicEngine = createPublicGraphEngine(requireServices(), secrets, obsolete, () =>
+        requireRedeploy()({}),
+      ).engine;
+    }
+    return publicEngine;
   };
 
   app.get("/status", (context) => context.text("ok"));
@@ -100,7 +102,11 @@ export function createApp(
       const result = await engine.run(query);
       return context.json(result as never);
     } catch (error) {
-      if (error instanceof SecretValidationError || GraphClientErreur.has(error)) {
+      if (
+        error instanceof SecretValidationError ||
+        error instanceof NoDeployHistoryError ||
+        GraphClientErreur.has(error)
+      ) {
         return context.json({ error: errorMessage(error) }, 400);
       }
       if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {
@@ -250,7 +256,7 @@ export function createApp(
   app.notFound((context) => context.json({ error: "not found" }, 404));
 
   app.onError((error, context) => {
-    if (error instanceof SecretValidationError) {
+    if (error instanceof SecretValidationError || error instanceof NoDeployHistoryError) {
       return context.json({ error: error.message }, 400);
     }
     if (error instanceof SecretNotFoundError || error instanceof ServiceNotFoundError) {

@@ -117,7 +117,11 @@ controller through the typed ts-api public schema in
 `packages/api/src/public.ts` (`PublicGraph`), using `@dldc/ts-api/client`'s
 `query`/`queryToObject` against same-origin `POST /api/graph` by default. The
 browser client carries no bearer token and does not store secrets or tokens in
-local storage or cookies.
+local storage or cookies. The Overview page has a **Redeploy last package**
+button that confirms first, shows a pending state while the controller re-runs
+the last stored package, reports the run id/commit/status, and refreshes the
+services and secrets views when it finishes; a `status: "failed"` result is
+shown as an error.
 
 ```sh
 # terminal 1: controller on http://127.0.0.1:8787
@@ -184,15 +188,16 @@ curl -fsS -X POST http://127.0.0.1:8787/api/graph \
 ```
 
 The response is the raw JSON result (`secrets.backup` returns the canonical
-pretty-printed backup text as a JSON string). Validation/client errors are
-`400 {"error":"…"}`, unknown services/secrets are `404 {"error":"…"}`, and
-unexpected failures are `500 {"error":"internal server error"}`. Responses keep
-`cache-control: no-store`.
+pretty-printed backup text as a JSON string). Validation/client errors
+(including a redeploy with no deploy history) are `400 {"error":"…"}`, unknown
+services/secrets are `404 {"error":"…"}`, and unexpected failures are
+`500 {"error":"internal server error"}`. Responses keep `cache-control: no-store`.
 
 | Path | Behavior |
 | --- | --- |
 | `services.list` | Sorted `{ name, image, replicas, toDelete }[]`, same as `GET /api/services`. |
 | `services.remove(name)` | Explicit removal and obsolete-mark cleanup, same as `DELETE /api/services/:name`. |
+| `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
 | `secrets.setValue(group, name, value)` / `deleteValue` / `generateValue` | Same behavior as the matching REST secret routes. |
 | `secrets.setGroup(group, [{ name, value }])` | Atomic multi-value write (an array because ts-api has no index-signature mapping). |
@@ -203,8 +208,10 @@ unexpected failures are `500 {"error":"internal server error"}`. Responses keep
 controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
 `/api/secrets`, it does not check the bearer token because it is meant to run
 behind an authenticating reverse proxy. Do not expose it directly to the
-internet: it can delete services and view/change secrets, and `secrets.backup`
-returns plaintext secret values. The existing REST endpoints keep requiring
+internet: it can trigger a redeploy of the last stored package (which may roll
+or update live services), delete services and view/change secrets, and
+`secrets.backup` returns plaintext secret values. The existing REST endpoints
+keep requiring
 `Authorization: Bearer $DEPLOYER_TOKEN` and are unchanged. Keep the controller
 on loopback/host-only access and let the proxy enforce authentication for both
 the static app and `/api/graph`; continue to restrict the other `/api/*` routes

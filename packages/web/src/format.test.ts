@@ -2,6 +2,7 @@ import type { PublicSecretsView, PublicServiceSummary } from "@dldc/deployer-api
 import { describe, expect, it } from "vitest";
 import {
   backupFileName,
+  describeRedeployResult,
   expectedValueHint,
   filterSecrets,
   filterServices,
@@ -127,5 +128,24 @@ describe("format helpers", () => {
     expect(expectedValueHint(view.groups[0]!.variables[0]!)).toMatch(/never be displayed/);
     expect(expectedValueHint(view.groups[0]!.variables[1]!)).toBe("Enter a string value.");
     expect(backupFileName()).toBe("deployer-secrets-backup.json");
+  });
+
+  it("describes redeploy results including failed runs and missing commits", () => {
+    expect(
+      describeRedeployResult({
+        runId: "run-1",
+        commit: "abcdef123456",
+        status: "success",
+        logs: "",
+      }),
+    ).toBe("Redeploy succeeded — commit abcdef1 (run run-1).");
+    expect(
+      describeRedeployResult({
+        runId: "run-2",
+        commit: null,
+        status: "failed",
+        logs: "boom\n",
+      }),
+    ).toBe("Redeploy failed — no commit (run run-2).");
   });
 });

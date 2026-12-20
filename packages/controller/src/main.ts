@@ -30,7 +30,6 @@ const images = createImageManager(docker, { dockerAuth });
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
 const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
-const { engine: publicGraphEngine } = createPublicGraphEngine(services, secrets, obsolete);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const apply = createApplyService({
@@ -43,6 +42,9 @@ const apply = createApplyService({
   runTimeoutMs: config.runTimeoutMs,
   obsolete,
 });
+const { engine: publicGraphEngine } = createPublicGraphEngine(services, secrets, obsolete, () =>
+  apply.redeploy(),
+);
 
 const internal = await createInternalServer({
   socketPath: config.socketPath,
