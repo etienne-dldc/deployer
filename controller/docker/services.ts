@@ -1,4 +1,5 @@
 import type Docker from "dockerode";
+import { posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ServiceConfig, ServiceFile, ServiceState, ServiceVersion } from "../../sdk/graph.ts";
 import { equal } from "../internal/equal.ts";
@@ -26,6 +27,14 @@ export interface ServiceManager {
   serviceConverged(name: string, timeoutMs?: number): Promise<null>;
 }
 
+export interface ServiceManagerOptions {
+  /**
+   * Image used for one-shot helper containers. It must already be present on
+   * the host; the controller uses it to create missing bind mount directories.
+   */
+  runnerImage: string;
+}
+
 /**
  * Low-level Swarm service operations behind the internal API.
  *
@@ -33,8 +42,48 @@ export interface ServiceManager {
  * repository asks for and reports live state. The repository decides when to
  * create, update or remove.
  */
-export function createServiceManager(docker: Docker, rootDir: string): ServiceManager {
+export function createServiceManager(
+  docker: Docker,
+  rootDir: string,
+  options: ServiceManagerOptions,
+): ServiceManager {
   const files = new ServiceFileStore(rootDir);
+  const ensuredBindSources = new Set<string>();
+
+  async function ensureBindMountSources(config: ServiceConfig): Promise<void> {
+    const sources = bindMountSources(config);
+    const pending = sources.filter((source) => !ensuredBindSources.has(source));
+    if (pending.length === 0) return;
+
+    try {
+      const helper = await docker.createContainer({
+        Image: options.runnerImage,
+        Cmd: ["mkdir", "-p", ...pending.map((source) => `/host${source}`)],
+        User: "0:0",
+        HostConfig: {
+          NetworkMode: "none",
+          Binds: ["/:/host:rw"],
+        },
+      });
+      try {
+        await helper.start();
+        const result = await helper.wait();
+        if (result.StatusCode !== 0) {
+          throw new Error(`mkdir helper exited with status ${String(result.StatusCode)}`);
+        }
+      } finally {
+        await helper.remove({ force: true }).catch(() => undefined);
+      }
+    } catch (error) {
+      throw new Error(
+        `failed to create bind mount source directories on the host (${pending.join(", ")}): ${errorText(error)}`,
+      );
+    }
+
+    for (const source of pending) {
+      ensuredBindSources.add(source);
+    }
+  }
 
   async function inspectLive(name: string): Promise<Docker.Service | null> {
     try {
@@ -97,6 +146,7 @@ export function createServiceManager(docker: Docker, rootDir: string): ServiceMa
 
     async create(name, config) {
       const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      await ensureBindMountSources(config);
       await files.write(name, config.files, config.reload);
       await docker.createService({ Name: name, ...spec });
       return { version: (await stateOf(name)).version };
@@ -135,6 +185,7 @@ export function createServiceManager(docker: Docker, rootDir: string): ServiceMa
       }
 
       const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      await ensureBindMountSources(config);
       await files.write(name, config.files, config.reload);
       try {
         // The update body is the full spec: Docker rejects a body without the
@@ -201,6 +252,31 @@ export function createServiceManager(docker: Docker, rootDir: string): ServiceMa
       running: tasks.filter((task) => task.Status?.State === "running").length,
     };
   }
+}
+
+function bindMountSources(config: ServiceConfig): string[] {
+  const sources = new Set<string>();
+  for (const mount of config.mounts ?? []) {
+    if (mount.type !== "bind") continue;
+
+    const source = mount.source;
+    if (!posix.isAbsolute(source)) {
+      throw new Error(`invalid bind mount source ${JSON.stringify(source)}: path must be absolute`);
+    }
+    if (source.includes("\0")) {
+      throw new Error(
+        `invalid bind mount source ${JSON.stringify(source)}: path must not contain NUL`,
+      );
+    }
+    const normalized = posix.normalize(source);
+    if (normalized !== source) {
+      throw new Error(
+        `invalid bind mount source ${JSON.stringify(source)}: path must be normalized (use ${JSON.stringify(normalized)})`,
+      );
+    }
+    sources.add(source);
+  }
+  return [...sources];
 }
 
 function sameFileTargets(

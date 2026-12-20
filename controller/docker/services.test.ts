@@ -10,6 +10,8 @@ import { toSwarm } from "../service/spec.ts";
 import { createServiceManager, ServiceVersionConflictError } from "./services.ts";
 
 const config: ServiceConfig = { image: "nginx", replicas: 1 };
+const RUNNER_IMAGE = "deployer-runner-base:test";
+const managerOptions = { runnerImage: RUNNER_IMAGE };
 
 function dockerError(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode, json: { message } });
@@ -31,6 +33,10 @@ interface FakeOptions {
   onUpdate?: (options: unknown) => unknown;
   onExec?: (containerId: string, options: unknown) => void;
   exec?: (containerId: string, options: unknown) => FakeExecResult;
+  createContainer?: (options: unknown) => unknown;
+  onContainerStart?: () => unknown;
+  waitContainer?: () => { StatusCode?: number } | undefined;
+  onContainerRemove?: (options: unknown) => unknown;
 }
 
 function fakeDocker(options: FakeOptions = {}): Docker {
@@ -53,6 +59,23 @@ function fakeDocker(options: FakeOptions = {}): Docker {
     createService: async (createOptions: unknown) => {
       await options.onCreate?.(createOptions);
       return options.create ? await options.create() : {};
+    },
+    createContainer: async (createOptions: unknown) => {
+      await options.createContainer?.(createOptions);
+      return {
+        start: async () => {
+          await options.onContainerStart?.();
+          return {};
+        },
+        wait: async () => {
+          const result = options.waitContainer?.();
+          return result ?? { StatusCode: 0 };
+        },
+        remove: async (removeOptions: unknown) => {
+          await options.onContainerRemove?.(removeOptions);
+          return {};
+        },
+      };
     },
     listServices: async () => options.listServices?.() ?? [],
     listTasks: async () => options.tasks ?? [],
@@ -100,6 +123,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.inspect("web")).resolves.toBeNull();
@@ -117,6 +141,7 @@ describe("createServiceManager", () => {
         }),
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.inspect("web")).resolves.toEqual({
@@ -142,6 +167,7 @@ describe("createServiceManager", () => {
         ],
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.list()).resolves.toEqual([
@@ -185,6 +211,7 @@ describe("createServiceManager", () => {
         listServices: () => [{ Spec: { Name: "web", ...spec }, Version: { Index: 2 } }],
       }),
       rootDir,
+      managerOptions,
     );
 
     const expected: ServiceConfig = {
@@ -232,6 +259,7 @@ describe("createServiceManager", () => {
         }),
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.create("caddy", desired)).resolves.toEqual({ version: 4 });
@@ -260,6 +288,219 @@ describe("createServiceManager", () => {
     });
   });
 
+  it("creates missing direct bind mount source directories before creating a service", async () => {
+    const desired: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      files: [{ target: "/etc/app/config", content: "a: 1\n" }],
+      mounts: [
+        { type: "bind", source: "/src/data/app", target: "/data" },
+        { type: "bind", source: "/src/data/app", target: "/data-ro", readOnly: true },
+        { type: "bind", source: "/src/data/cache", target: "/cache", readOnly: true },
+        { type: "volume", source: "cache", target: "/named" },
+      ],
+    };
+    const helperCreates: unknown[] = [];
+    const helperRemoves: unknown[] = [];
+    const events: string[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options);
+        },
+        onContainerStart: () => {
+          events.push("start");
+        },
+        waitContainer: () => {
+          events.push("wait");
+          return { StatusCode: 0 };
+        },
+        onContainerRemove: (options) => {
+          events.push("remove");
+          helperRemoves.push(options);
+        },
+        onCreate: () => {
+          events.push("create");
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.create("web", desired)).resolves.toEqual({ version: 3 });
+    expect(helperCreates).toEqual([
+      {
+        Image: RUNNER_IMAGE,
+        Cmd: ["mkdir", "-p", "/host/src/data/app", "/host/src/data/cache"],
+        User: "0:0",
+        HostConfig: {
+          NetworkMode: "none",
+          Binds: ["/:/host:rw"],
+        },
+      },
+    ]);
+    expect(helperRemoves).toEqual([{ force: true }]);
+    expect(events).toEqual(["start", "wait", "remove", "create"]);
+  });
+
+  it("creates missing direct bind mount source directories before updating a service", async () => {
+    const desired: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      mounts: [{ type: "bind", source: "/src/data/update", target: "/data" }],
+    };
+    const helperCreates: unknown[] = [];
+    const helperRemoves: unknown[] = [];
+    const events: string[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options);
+        },
+        onContainerStart: () => {
+          events.push("start");
+        },
+        waitContainer: () => {
+          events.push("wait");
+          return { StatusCode: 0 };
+        },
+        onContainerRemove: (options) => {
+          events.push("remove");
+          helperRemoves.push(options);
+        },
+        onUpdate: () => {
+          events.push("update");
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.update("web", desired, 3)).resolves.toEqual({ version: 3 });
+    expect(helperCreates).toEqual([
+      {
+        Image: RUNNER_IMAGE,
+        Cmd: ["mkdir", "-p", "/host/src/data/update"],
+        User: "0:0",
+        HostConfig: {
+          NetworkMode: "none",
+          Binds: ["/:/host:rw"],
+        },
+      },
+    ]);
+    expect(helperRemoves).toEqual([{ force: true }]);
+    expect(events).toEqual(["start", "wait", "remove", "update"]);
+  });
+
+  it("does not run the bind directory helper for no mounts or volume/file mounts", async () => {
+    const helperCreates: unknown[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options);
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await manager.create("web", {
+      image: "nginx",
+      replicas: 1,
+      files: [{ target: "/etc/app.conf", content: "x\n" }],
+    });
+    await manager.create("vol", config);
+    await manager.update(
+      "vol",
+      {
+        ...config,
+        mounts: [{ type: "volume", source: "cache", target: "/cache" }],
+      },
+      3,
+    );
+
+    expect(helperCreates).toHaveLength(0);
+  });
+
+  it("fails clearly and removes the helper when mkdir exits non-zero", async () => {
+    const helperRemoves: unknown[] = [];
+    let serviceCreated = false;
+    const manager = createServiceManager(
+      fakeDocker({
+        waitContainer: () => ({ StatusCode: 17 }),
+        onContainerRemove: (options) => {
+          helperRemoves.push(options);
+        },
+        onCreate: () => {
+          serviceCreated = true;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(
+      manager.create("web", {
+        image: "nginx",
+        replicas: 1,
+        mounts: [{ type: "bind", source: "/src/data/fail", target: "/data" }],
+      }),
+    ).rejects.toThrow(
+      "failed to create bind mount source directories on the host (/src/data/fail): mkdir helper exited with status 17",
+    );
+    expect(helperRemoves).toEqual([{ force: true }]);
+    expect(serviceCreated).toBe(false);
+  });
+
+  it("rejects relative, escaping or unnormalized bind mount sources before Docker calls", async () => {
+    let called = false;
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: () => {
+          called = true;
+        },
+        onCreate: () => {
+          called = true;
+        },
+        onUpdate: () => {
+          called = true;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(
+      manager.create("web", {
+        image: "nginx",
+        replicas: 1,
+        mounts: [{ type: "bind", source: "src/data/app", target: "/data" }],
+      }),
+    ).rejects.toThrow(/invalid bind mount source "src\/data\/app": path must be absolute/);
+
+    await expect(
+      manager.create("web", {
+        image: "nginx",
+        replicas: 1,
+        mounts: [{ type: "bind", source: "/src/../etc", target: "/data" }],
+      }),
+    ).rejects.toThrow(/invalid bind mount source "\/src\/..\/etc": path must be normalized/);
+
+    await expect(
+      manager.update(
+        "web",
+        {
+          image: "nginx",
+          replicas: 1,
+          mounts: [{ type: "bind", source: "/src/./data", target: "/data" }],
+        },
+        3,
+      ),
+    ).rejects.toThrow(/invalid bind mount source "\/src\/\.\/data": path must be normalized/);
+
+    expect(called).toBe(false);
+  });
+
   it("maps Docker's out-of-sequence error to a version conflict", async () => {
     const manager = createServiceManager(
       fakeDocker({
@@ -268,6 +509,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.update("web", config, 2)).rejects.toBeInstanceOf(
@@ -299,6 +541,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await manager.update("web", config, 7);
@@ -333,6 +576,7 @@ describe("createServiceManager", () => {
         exec: () => ({ exitCode: 0, output: "reloaded\n" }),
       }),
       rootDir,
+      managerOptions,
     );
 
     const contentChanged: ServiceConfig = {
@@ -387,6 +631,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(
@@ -432,6 +677,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.update("web", next, 5)).resolves.toEqual({ version: 6 });
@@ -475,6 +721,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.update("web", next, 5)).resolves.toEqual({ version: 6 });
@@ -505,6 +752,7 @@ describe("createServiceManager", () => {
         exec: () => ({ exitCode: 1, output: "invalid config\n" }),
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(
@@ -526,6 +774,7 @@ describe("createServiceManager", () => {
         },
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.remove("web")).resolves.toBeNull();
@@ -545,6 +794,7 @@ describe("createServiceManager", () => {
         tasks: [{ Status: { State: "running" } }, { Status: { State: "running" } }],
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.serviceConverged("web", 0)).resolves.toBeNull();
@@ -563,6 +813,7 @@ describe("createServiceManager", () => {
         tasks: [{ Status: { State: "running" } }, { Status: { State: "pending" } }],
       }),
       rootDir,
+      managerOptions,
     );
 
     await expect(manager.serviceConverged("web", 0)).rejects.toThrow(

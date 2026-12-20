@@ -49,7 +49,9 @@ describe.skipIf(!enabled)("docker integration", () => {
 
   beforeAll(async () => {
     const docker = createDockerClient(process.env.DOCKER_SOCKET ?? "/var/run/docker.sock");
-    services = createServiceManager(docker, dataDir);
+    services = createServiceManager(docker, dataDir, {
+      runnerImage: process.env.DEPLOYER_RUNNER_IMAGE ?? "deployer-runner-base:dev",
+    });
 
     const tokens = new RunTokenStore();
     const token = tokens.mint({

@@ -94,7 +94,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
-| `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages |
+| `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages and one-shot bind-mount directory helpers; must exist on the host |
 | `DEPLOYER_RUN_TIMEOUT_MS` | `120000` | Wall-clock cap for one deploy run |
 
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
@@ -176,6 +176,14 @@ existing hosts with a custom script must add the `redeploy` branch.
 Durations are expressed in milliseconds (`*Ms`); the controller converts them
 to Swarm nanoseconds and absorbs Docker's defaults when inspecting, so `equal()`
 does not report spurious differences.
+
+Direct `mounts` with `type: "bind"` are host paths and must be absolute and
+normalized (for example `/src/data/app`). Before creating or updating a service,
+the controller creates any missing source directories on the host by running a
+one-shot `mkdir -p` helper container from the configured runner image, with no
+network and the host `/` bind-mounted at `/host:rw`. Read-only bind mounts are
+created as well; `volume` mounts and controller-owned `files` mounts are left
+alone.
 
 `files` are controller-owned config files bind-mounted read-only at each
 absolute container `target`:
@@ -431,8 +439,9 @@ The script is idempotent and:
 - verifies Docker, initializes a Swarm manager with
   `docker swarm init --task-history-limit 1` when inactive, and leaves an active
   manager alone;
-- creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` for infra bind mounts, and
-  `/etc/deployer`;
+- creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` as the base for infra bind
+  mounts (the controller also creates missing bind mount source directories
+  automatically), and `/etc/deployer`;
 - creates the deploy user with a home directory and `/bin/bash`, installs
   `/usr/local/bin/deployer-apply.mjs` from `scripts/apply.mjs` plus the
   `/usr/local/bin/deployer-apply` wrapper pinned to the host Node.js binary, and
