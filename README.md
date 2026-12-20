@@ -88,7 +88,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets` and the operator UI's API calls |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
@@ -244,7 +244,7 @@ the host under `DEPLOYER_DATA_DIR/secrets`:
 
 ```
 DEPLOYER_DATA_DIR/secrets/
-  declarations.json       last validated manifest, for the API and UI
+  declarations.json       last validated manifest, for the API
   caddy.env               values with env-manager metadata comments
   librechat.env
 ```
@@ -286,26 +286,49 @@ unknown groups or names on the editing routes are `404`, each with
 | `POST` | `/api/secrets/:group/:name/generate` | Replace a value with a fresh generated one; `400` unless declared with `generate: true`. |
 | `PUT` | `/api/secrets/:group` | Set many values atomically; body `{"values":{"NAME":"…"}}`. Every name and value is validated before anything is written. |
 
-### Operator UI
+### Host secrets CLI
 
-The controller serves a self-contained operator page at `GET /` (public HTML
-with no embedded data or secrets). Reach it through a loopback tunnel; the page
-asks for the bearer token, keeps it in `sessionStorage` (never in the URL), and
-uses authenticated `fetch` calls for all API requests:
+Bootstrap installs `deployer-secrets` (`/usr/local/bin/deployer-secrets` plus
+`/usr/local/bin/deployer-secrets.mjs`) on the host. It reads the bearer token
+from `/etc/deployer/token` and talks to `http://127.0.0.1:8787`, so run it over
+SSH as root without opening a tunnel:
 
 ```sh
-ssh -N -L 8787:127.0.0.1:8787 root@<host> &
-TOKEN="$(ssh root@<host> sudo cat /etc/deployer/token)"
-# Open http://127.0.0.1:8787/ and enter the token from above.
+ssh root@<host> deployer-secrets list
+ssh root@<host> deployer-secrets list --json
+printf '%s\n' "$VALUE" | ssh root@<host> deployer-secrets set caddy OVH_APPLICATION_KEY
+ssh root@<host> deployer-secrets generate app GENERATED
+ssh root@<host> deployer-secrets delete caddy OVH_APPLICATION_KEY
 ```
 
-The page shows declared groups/variables with status, description and
-required/secret/generate badges; lets you set values (secret values use a
-password input), generate values where declared, and clear stored values;
-downloads and restores backups after confirmation; and lists live services
-(`name`, `image`, `replicas`, `toDelete`). `GET /api/secrets` still hides
+`set` reads the value from stdin and strips one trailing newline or CRLF, so
+secret values do not appear in shell history or process arguments. `list`
+prints grouped statuses, missing required names and undeclared stored values
+(`--json` prints the raw `GET /api/secrets` response). `generate` refreshes a
+declaration with `generate: true`, and `delete` clears a stored value so its
+declaration/default remain.
+
+`DEPLOYER_URL` overrides the controller URL and `DEPLOYER_TOKEN_FILE` overrides
+the token path (for example when running `node scripts/secrets-cli.mjs` from a
+checkout against a local controller). Run `deployer-secrets --help` for the full
+usage.
+
+Backup and restore from your workstation:
+
+```sh
+ssh root@<host> deployer-secrets backup > deployer-secrets-backup.json
+chmod 600 deployer-secrets-backup.json
+ssh root@<host> deployer-secrets restore - < deployer-secrets-backup.json
+```
+
+`backup` prints pretty-printed JSON to stdout, or writes it to a host file with
+`deployer-secrets backup /root/backup.json` (mode `0600` when created); status
+messages and errors go to stderr. `restore <file|->` reads a backup from a host
+file or stdin, validates the full payload before writing, and merges it into
+the store. **Backups contain plaintext secret values; store and transfer them as
+sensitive material and remove them when done.** `GET /api/secrets` still hides
 `secret: true` values; plaintext is only returned by the authenticated backup
-endpoint (and in value-setting responses for `secret: false` declarations).
+endpoint.
 
 ### Secrets backup and restore
 
@@ -330,9 +353,12 @@ declared, as a versioned JSON document:
 **A backup contains plaintext secret values. Store and transfer it as sensitive
 material (for example `chmod 600` and remove it when done).**
 
-With the loopback tunnel from above:
+The controller API is also available directly, for example through a loopback
+tunnel (`ssh -N -L 8787:127.0.0.1:8787 root@<host>`) with `TOKEN` set to the
+contents of `/etc/deployer/token`:
 
 ```sh
+TOKEN="$(ssh root@<host> sudo cat /etc/deployer/token)"
 curl -fsS -H "Authorization: Bearer $TOKEN" \
   http://127.0.0.1:8787/api/secrets/backup \
   -o deployer-secrets-backup.json
@@ -392,9 +418,11 @@ generated once and kept), `DEPLOYER_USER` (default `deployer`),
 `DEPLOYER_CONTROLLER_IMAGE` (default
 `ghcr.io/etienne-dldc/deployer:latest`), `DEPLOYER_RUNNER_IMAGE` (default
 `ghcr.io/etienne-dldc/deployer-runner-base:latest`),
-`DEPLOYER_SWARM_ADVERTISE_ADDR`, `DEPLOYER_SKIP_PULL=1` (use local images), and
-`DEPLOYER_NODE_VERSION` (default `26`). When invoking through `sudo`, pass
-environment overrides explicitly (`sudo -E` or
+`DEPLOYER_SWARM_ADVERTISE_ADDR`, `DEPLOYER_SKIP_PULL=1` (use local images),
+`DEPLOYER_NODE_VERSION` (default `26`), `DEPLOYER_APPLY_SCRIPT_URL`, and
+`DEPLOYER_SECRETS_SCRIPT_URL` (script download URLs for the curl form; default
+raw GitHub URLs for this repository's `main` branch). When invoking through
+`sudo`, pass environment overrides explicitly (`sudo -E` or
 `sudo env DEPLOYER_TOKEN=… bash …`), since sudo resets the environment by
 default.
 
@@ -411,9 +439,12 @@ The script is idempotent and:
   writes a restricted `restrict,command="/usr/local/bin/deployer-apply"` entry
   for the supplied key. Unrelated `authorized_keys` entries are preserved; an
   existing entry for the same key is replaced with the restricted form;
+- installs `/usr/local/bin/deployer-secrets.mjs` from `scripts/secrets-cli.mjs`
+  plus the `/usr/local/bin/deployer-secrets` wrapper pinned to the same host
+  Node.js binary for host-side secret management;
 - installs Node.js 26 from nodejs.org with checksum verification when no
   Node.js >= 20 is present, then uses that absolute binary for the forced
-  command;
+  command and secrets CLI;
 - resolves the bearer token (env override, existing
   `/etc/deployer/token`, or a generated random value), stores it at
   `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
@@ -422,12 +453,16 @@ The script is idempotent and:
   `deployer-controller` container (`--restart unless-stopped`), mounting the
   Docker socket and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
   `127.0.0.1:8787:8787`, and waits for `/status`.
-- on re-run, updates the apply script and controller container in place without
-  touching deploy history, secret values, or data under `$DEPLOYER_DATA_DIR`.
+- on re-run, updates the apply script, secrets CLI and controller container in
+  place without touching deploy history, secret values, or data under
+  `$DEPLOYER_DATA_DIR`.
 
 The forced-command script reads `/etc/deployer/token`, posts `deploy` archives
 to `/api/apply?message=…` and `redeploy` to `/api/redeploy?message=…`, prints
 the run logs to stdout, and exits non-zero unless `result.status` is `success`.
+The installed `deployer-secrets` CLI reads `/etc/deployer/token`, calls the
+`/api/secrets*` endpoints on `127.0.0.1:8787`, and is intended to be run on the
+host via SSH (see [Host secrets CLI](#host-secrets-cli)).
 
 ### First deploy, missing secrets, redeploy
 
@@ -442,23 +477,19 @@ the run logs to stdout, and exits non-zero unless `result.status` is `success`.
    commits the package and runs the isolated runner. A first deploy that
    declares secrets is expected to fail with `missing required secrets`; the
    declarations are still persisted.
-3. Inspect and set missing secrets through a loopback tunnel (the deploy SSH key
-   cannot call the API; you need your admin SSH access). Open
-   `http://127.0.0.1:8787/` after establishing the tunnel and enter the token
-   from `/etc/deployer/token`, or use curl:
+3. Inspect and set missing secrets with the host CLI over SSH (the deploy SSH
+   key only permits apply/redeploy; use your admin SSH access):
 
    ```sh
-   ssh -N -L 8787:127.0.0.1:8787 root@<host> &
-   TOKEN="$(ssh root@<host> sudo cat /etc/deployer/token)"
-   curl -H "authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/secrets
-   curl -X PUT -H "authorization: Bearer $TOKEN" \
-     -H 'content-type: application/json' \
-     -d '{"value":"…"}' \
-     http://127.0.0.1:8787/api/secrets/caddy/OVH_APPLICATION_KEY
+   ssh root@<host> deployer-secrets list
+   printf '%s\n' "$VALUE" | ssh root@<host> deployer-secrets set caddy OVH_APPLICATION_KEY
+   ssh root@<host> deployer-secrets generate app GENERATED
    ```
 
-   Repeat for each `missing` entry (or `PUT /api/secrets/<group>` to set a
-   whole group, or use the [operator UI](#operator-ui)).
+   Repeat for each `missing` entry (or restore a backup with
+   `ssh root@<host> deployer-secrets restore - < backup.json`); see
+   [Host secrets CLI](#host-secrets-cli) and
+   [Secrets backup and restore](#secrets-backup-and-restore).
 4. Re-run the last stored package without rebuilding:
 
    ```sh

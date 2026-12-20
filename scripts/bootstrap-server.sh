@@ -15,6 +15,8 @@ CONTROLLER_ENV_FILE="/etc/deployer/controller.env"
 APPLY_PATH="/usr/local/bin/deployer-apply.mjs"
 WRAPPER_PATH="/usr/local/bin/deployer-apply"
 FORCED_COMMAND="$WRAPPER_PATH"
+SECRETS_CLI_PATH="/usr/local/bin/deployer-secrets.mjs"
+SECRETS_WRAPPER_PATH="/usr/local/bin/deployer-secrets"
 SSH_PUBLIC_KEY="${DEPLOYER_SSH_PUBLIC_KEY:-}"
 SSH_KEY_FILE=""
 TMP_DIR=""
@@ -37,8 +39,9 @@ usage() {
   cat <<'EOF'
 Usage: bootstrap-server.sh [options]
 
-Bootstraps Docker Swarm, secrets, the SSH deploy transport, and the deployer
-controller on this Linux host. Re-running updates the controller in place.
+Bootstraps Docker Swarm, secrets, the SSH deploy transport, the host secrets
+CLI, and the deployer controller on this Linux host. Re-running updates the
+controller in place.
 
 Options:
   --ssh-key <public-key>      SSH public key allowed to run deploy/redeploy
@@ -61,6 +64,7 @@ Environment:
   DEPLOYER_NODE_VERSION       Node.js major to install when missing (default: 26)
   DEPLOYER_NODE_BASE_URL      Node.js dist mirror (default: https://nodejs.org/dist)
   DEPLOYER_APPLY_SCRIPT_URL   apply.mjs URL used by the curl | bash form
+  DEPLOYER_SECRETS_SCRIPT_URL secrets-cli.mjs URL used by the curl | bash form
 EOF
 }
 
@@ -253,31 +257,50 @@ ensure_node() {
   log "Node.js available at $NODE_BIN ($("$NODE_BIN" --version))"
 }
 
-install_apply_script() {
+install_node_script() {
+  local name="$1" url="$2" destination="$3" wrapper="$4" description="$5"
   local script_path="${BASH_SOURCE[0]:-}" script_dir="" source
   if [[ -n "$script_path" && -f "$script_path" ]]; then
     script_dir="$(cd -- "$(dirname -- "$script_path")" && pwd)"
   fi
 
-  if [[ -n "$script_dir" && -f "$script_dir/apply.mjs" ]]; then
-    source="$script_dir/apply.mjs"
+  if [[ -n "$script_dir" && -f "$script_dir/$name" ]]; then
+    source="$script_dir/$name"
   else
-    source="${DEPLOYER_APPLY_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/apply.mjs}"
+    source="$url"
   fi
 
   if [[ "$source" == http://* || "$source" == https://* ]]; then
-    command -v curl >/dev/null 2>&1 || die "curl is required to download apply.mjs"
+    command -v curl >/dev/null 2>&1 || die "curl is required to download $name"
     ensure_tmp
-    curl -fsSL "$source" -o "$TMP_DIR/apply.mjs" || die "cannot download apply.mjs from $source"
-    source="$TMP_DIR/apply.mjs"
+    curl -fsSL "$source" -o "$TMP_DIR/$name" || die "cannot download $name from $source"
+    source="$TMP_DIR/$name"
   fi
-  [[ -f "$source" ]] || die "cannot find apply.mjs at $source"
+  [[ -f "$source" ]] || die "cannot find $name at $source"
 
-  install -m 0755 -o root -g root "$source" "$APPLY_PATH"
+  install -m 0755 -o root -g root "$source" "$destination"
   ensure_tmp
-  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$NODE_BIN" "$APPLY_PATH" > "$TMP_DIR/deployer-apply"
-  install -m 0755 -o root -g root "$TMP_DIR/deployer-apply" "$WRAPPER_PATH"
-  log "Installed forced-command transport at $WRAPPER_PATH"
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$NODE_BIN" "$destination" > "$TMP_DIR/$name-wrapper"
+  install -m 0755 -o root -g root "$TMP_DIR/$name-wrapper" "$wrapper"
+  log "Installed $description at $wrapper"
+}
+
+install_apply_script() {
+  install_node_script \
+    "apply.mjs" \
+    "${DEPLOYER_APPLY_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/apply.mjs}" \
+    "$APPLY_PATH" \
+    "$WRAPPER_PATH" \
+    "forced-command transport"
+}
+
+install_secrets_cli() {
+  install_node_script \
+    "secrets-cli.mjs" \
+    "${DEPLOYER_SECRETS_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/secrets-cli.mjs}" \
+    "$SECRETS_CLI_PATH" \
+    "$SECRETS_WRAPPER_PATH" \
+    "secrets CLI"
 }
 
 write_token() {
@@ -456,6 +479,7 @@ main() {
   ensure_user
   ensure_node
   install_apply_script
+  install_secrets_cli
   write_token
   install_ssh_key
   start_controller
@@ -465,6 +489,7 @@ main() {
   log "  data dir:             $DATA_DIR"
   log "  token file:           $TOKEN_FILE (0600, owner $DEPLOYER_USER)"
   log "  ssh user:             $DEPLOYER_USER (forced command $FORCED_COMMAND)"
+  log "  secrets CLI:          $SECRETS_WRAPPER_PATH (reads $TOKEN_FILE)"
   log "Next: configure DNS and GitHub Actions secrets, then push a deploy package."
 }
 

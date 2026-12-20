@@ -138,22 +138,6 @@ describe("controller server", () => {
     await expect(response.text()).resolves.toBe("ok");
   });
 
-  it("serves the public operator UI without embedded data or tokens", async () => {
-    const baseUrl = await startServer();
-    const response = await fetch(`${baseUrl}/`);
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/html");
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
-
-    const html = await response.text();
-    expect(html).toContain("<title>Deployer operator</title>");
-    expect(html).toContain("sessionStorage");
-    expect(html).not.toContain("test-token");
-    expect(html).not.toContain("innerHTML");
-  });
-
   it("rejects apply without the public token", async () => {
     const baseUrl = await startServer();
     const response = await fetch(`${baseUrl}/api/apply`, { method: "POST" });
@@ -266,6 +250,9 @@ describe("controller server", () => {
     const response = await fetch(`${baseUrl}/api/graph`, { method: "POST" });
 
     expect(response.status).toBe(404);
+    const root = await fetch(`${baseUrl}/`);
+    expect(root.status).toBe(404);
+    await expect(root.json()).resolves.toEqual({ error: "not found" });
   });
 
   it("lists live services sorted by name with their toDelete mark", async () => {
