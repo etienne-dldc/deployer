@@ -12,6 +12,7 @@ import type {
   ServiceVersion,
 } from "@dldc/deployer-sdk";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import { createDockerAuthStore, type DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
@@ -93,6 +94,7 @@ describe("internal socket", () => {
   let obsolete: ObsoleteStore;
   let networks: FakeNetworks;
   let images: FakeImages;
+  let dockerAuth: DockerAuthStore;
   let token: string;
   let options: { socket: string; token: string };
 
@@ -105,11 +107,19 @@ describe("internal socket", () => {
     obsolete = new ObsoleteStore(directory);
     networks = new FakeNetworks();
     images = new FakeImages();
+    dockerAuth = createDockerAuthStore(join(directory, "docker-config.json"));
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
     options = { socket: socketPath, token };
 
-    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
+    const { engine } = createDeployerEngine(
+      services,
+      secrets,
+      obsolete,
+      networks,
+      images,
+      dockerAuth,
+    );
     server = await createInternalServer({ socketPath, tokens, engine });
   });
 
@@ -185,6 +195,42 @@ describe("internal socket", () => {
       "nginx@sha256:abc",
     );
     expect(images.refs).toEqual(["nginx:latest"]);
+  });
+
+  it("registers runtime registry credentials through the graph", async () => {
+    await expect(
+      executeQuery(
+        q.Graph.registry.login("https://ghcr.io/", {
+          username: "runtime-user",
+          password: "runtime-secret",
+        }),
+        options,
+      ),
+    ).resolves.toBeNull();
+
+    expect(dockerAuth.authForImage("ghcr.io/team/app:latest")).toEqual({
+      username: "runtime-user",
+      password: "runtime-secret",
+      serveraddress: "https://ghcr.io/",
+    });
+
+    const secret = "do-not-leak-identity-token";
+    await expect(
+      executeQuery(
+        q.Graph.registry.login("registry.example.com", {
+          identityToken: secret,
+        }),
+        options,
+      ),
+    ).resolves.toBeNull();
+    expect(dockerAuth.authForImage("registry.example.com/team/app")).toMatchObject({
+      identitytoken: secret,
+      serveraddress: "registry.example.com",
+    });
+
+    await expect(
+      executeQuery(q.Graph.registry.login(" ", { username: "u", password: "p" }), options),
+    ).rejects.toThrow(/server address/);
   });
 
   it("round-trips secrets declarations and snapshot through the graph", async () => {
@@ -280,7 +326,14 @@ describe("internal socket", () => {
   });
 
   it("refuses to bind a socket another controller is serving", async () => {
-    const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images);
+    const { engine } = createDeployerEngine(
+      services,
+      secrets,
+      obsolete,
+      networks,
+      images,
+      dockerAuth,
+    );
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(
       /already listening/,

@@ -5,6 +5,7 @@ import type {
   DeployLogger,
   DeployServiceApi,
   LogLevel,
+  RegistryCredentials,
   RunInfo,
   SecretDeclarationEntry,
   SecretDeclarations,
@@ -86,6 +87,10 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     },
     image: {
       resolve: (ref) => options.call<string>(["Graph", "image", "resolve"], [ref]),
+    },
+    registry: {
+      login: (serverAddress: string, credentials: RegistryCredentials) =>
+        options.call<null>(["Graph", "registry", "login"], [serverAddress, credentials]),
     },
     equal,
     readAsset: (path) => readFile(resolveAsset(packageDir, path)),

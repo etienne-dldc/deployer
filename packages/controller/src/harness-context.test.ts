@@ -60,6 +60,10 @@ describe("createHarness", () => {
     await expect(harness.context.service.setObsolete(["old"])).resolves.toBeNull();
     await expect(harness.context.network.ensure("apps")).resolves.toBe(true);
     await expect(harness.context.image.resolve("nginx:latest")).resolves.toBe("nginx@sha256:abc");
+    const registryCredentials = { username: "gh-user", password: "gh-token" };
+    await expect(
+      harness.context.registry.login("ghcr.io", registryCredentials),
+    ).resolves.toBeNull();
 
     const declarations: SecretDeclarations = {
       caddy: {
@@ -85,6 +89,7 @@ describe("createHarness", () => {
       { path: ["Graph", "service", "setObsolete"], args: [["old"]] },
       { path: ["Graph", "network", "ensure"], args: ["apps", {}] },
       { path: ["Graph", "image", "resolve"], args: ["nginx:latest"] },
+      { path: ["Graph", "registry", "login"], args: ["ghcr.io", registryCredentials] },
       {
         path: ["Graph", "secrets", "ensure"],
         args: [

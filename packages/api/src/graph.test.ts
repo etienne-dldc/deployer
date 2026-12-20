@@ -23,6 +23,7 @@ describe("Graph", () => {
     expect(graph.Graph.network.ensure).toBeDefined();
     expect(graph.Graph.secrets.ensure).toBeDefined();
     expect(graph.Graph.image.resolve).toBeDefined();
+    expect(graph.Graph.registry.login).toBeDefined();
 
     const api = extractApi(graph, ["Graph"]);
     const service = api.entries[0]?.children.find((child) => child.name === "service");
@@ -31,5 +32,11 @@ describe("Graph", () => {
       expect(service.children.map((child) => child.name)).toContain("setObsolete");
       expect(service.children.map((child) => child.name)).not.toContain("remove");
     }
+    const registry = api.entries[0]?.children.find((child) => child.name === "registry");
+    expect(registry?.kind).toBe("namespace");
+    if (registry?.kind === "namespace") {
+      expect(registry.children.map((child) => child.name)).toEqual(["login"]);
+    }
+    expect(api.types.map((type) => type.name)).toContain("RegistryCredentials");
   });
 });

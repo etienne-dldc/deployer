@@ -1,6 +1,7 @@
 import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
 import type { Graph } from "@dldc/deployer-api";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
@@ -23,6 +24,7 @@ export function createResolvers(
   obsolete: ObsoleteStore,
   networks: NetworkManager,
   images: ImageManager,
+  dockerAuth: DockerAuthStore,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -68,5 +70,10 @@ export function createResolvers(
     }),
 
     fn(graph.Graph.image.resolve, (_context, [ref]) => images.resolve(ref)),
+
+    fn(graph.Graph.registry.login, (_context, [serverAddress, credentials]) => {
+      dockerAuth.authenticate(serverAddress, credentials);
+      return null;
+    }),
   ];
 }

@@ -1,9 +1,16 @@
 import { readFileSync } from "node:fs";
+import type { RegistryCredentials } from "@dldc/deployer-api";
 import type Docker from "dockerode";
 
 export interface DockerAuthStore {
   /** Docker registry authconfig for an image reference, when configured. */
   authForImage(image: string): Docker.AuthConfig | undefined;
+  /**
+   * Register runtime credentials for a registry in memory. Runtime entries
+   * override Docker config file entries with the same normalized key; the file
+   * remains the fallback. Credentials are never persisted or logged.
+   */
+  authenticate(serverAddress: string, credentials: RegistryCredentials): void;
 }
 
 export interface DockerAuthEntry {
@@ -28,17 +35,32 @@ const HUB_HOSTS = new Set([
 ]);
 
 /**
- * Resolve registry credentials from a Docker CLI `config.json` (`auths` map).
+ * Resolve registry credentials from a Docker CLI `config.json` (`auths` map)
+ * plus runtime credentials registered by deploy packages.
  *
  * The file is re-read on every lookup so `docker login` on the host is picked
- * up without restarting the controller. A missing or invalid file means no
+ * up without restarting the controller. Runtime entries stay in memory, are
+ * merged over file entries by normalized key, and then matched with the same
+ * most-specific host/path rules. A missing or invalid file means no file
  * credentials, so public images keep working. Credentials are never logged.
  */
 export function createDockerAuthStore(configPath: string): DockerAuthStore {
+  const runtimeEntries = new Map<string, DockerAuthEntry>();
+
   return {
     authForImage(image) {
-      const entries = readAuthEntries(configPath);
-      return findDockerAuth(entries, image);
+      const merged = new Map<string, DockerAuthEntry>();
+      for (const entry of readAuthEntries(configPath)) {
+        merged.set(entry.key, entry);
+      }
+      for (const [key, entry] of runtimeEntries) {
+        merged.set(key, entry);
+      }
+      return findDockerAuth([...merged.values()], image);
+    },
+    authenticate(serverAddress, credentials) {
+      const entry = runtimeAuthEntry(serverAddress, credentials);
+      runtimeEntries.set(entry.key, entry);
     },
   };
 }
@@ -80,6 +102,52 @@ export function findDockerAuth(
     }
   }
   return best?.auth;
+}
+
+function runtimeAuthEntry(serverAddress: unknown, credentials: unknown): DockerAuthEntry {
+  if (typeof serverAddress !== "string" || serverAddress.trim() === "") {
+    throw new Error("registry server address must be a non-empty string");
+  }
+  const trimmedServerAddress = serverAddress.trim();
+  const key = normalizeRegistryKey(trimmedServerAddress);
+  if (key === "") {
+    throw new Error("registry server address must be a non-empty string");
+  }
+  if (!isRecord(credentials)) {
+    throw new Error("registry credentials must be an object");
+  }
+
+  const username = optionalRuntimeCredential(credentials.username, "username");
+  const password = optionalRuntimeCredential(credentials.password, "password");
+  const identityToken = optionalRuntimeCredential(credentials.identityToken, "identityToken");
+
+  if ((username === undefined) !== (password === undefined)) {
+    throw new Error("registry credentials must include both username and password");
+  }
+  if (username === undefined && identityToken === undefined) {
+    throw new Error("registry credentials must include username/password or identityToken");
+  }
+
+  const auth: Docker.AuthConfigObject = { serveraddress: trimmedServerAddress };
+  if (username !== undefined && password !== undefined) {
+    auth.username = username;
+    auth.password = password;
+  }
+  if (identityToken !== undefined) {
+    auth.identitytoken = identityToken;
+  }
+  return { key, serverAddress: trimmedServerAddress, auth };
+}
+
+function optionalRuntimeCredential(
+  value: unknown,
+  field: "username" | "password" | "identityToken",
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new Error(`registry credential ${field} must be a non-empty string`);
+  }
+  return value;
 }
 
 function readAuthEntries(configPath: string): DockerAuthEntry[] {

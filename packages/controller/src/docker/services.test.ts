@@ -550,6 +550,7 @@ describe("createServiceManager", () => {
         runnerImage: RUNNER_IMAGE,
         dockerAuth: {
           authForImage: (image) => (image.startsWith("ghcr.io/etienne-dldc/") ? auth : undefined),
+          authenticate: () => undefined,
         },
       },
     );

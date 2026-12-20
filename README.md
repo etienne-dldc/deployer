@@ -58,9 +58,9 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 ```
 
 `DeployContext` is the artifact's whole runtime: service calls, waits, logs,
-`equal`, the run identity, `packageDir`, and asset access (`readAsset`,
-`readTextAsset`, `listAssets`, resolved against the package root so bundling
-never moves them).
+secrets, image resolution and private-registry login, `equal`, the run
+identity, `packageDir`, and asset access (`readAsset`, `readTextAsset`,
+`listAssets`, resolved against the package root so bundling never moves them).
 
 Rules enforced by both the CLI and the controller:
 
@@ -101,7 +101,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
-| `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update; a missing or invalid file means no auth |
+| `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update (runtime `ctx.registry.login` credentials overlay it); a missing or invalid file means no file auth |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages and one-shot bind-mount directory helpers; must exist on the host |
 | `DEPLOYER_RUN_TIMEOUT_MS` | `120000` | Wall-clock cap for one deploy run |
 
@@ -397,6 +397,41 @@ host/path keys such as `rg.fr-par.scw.cloud/namespace-dldc-prod` match images
 in that namespace. A missing or invalid config means no credentials, so public
 images keep working; credentials are never logged. Bootstrap mounts
 `/root/.docker` read-only into the controller.
+
+Deploy packages can also register private-registry credentials per apply
+through `ctx.registry.login(serverAddress, credentials)` instead of relying only
+on host `config.json`. `credentials` takes `{ username, password }` or
+`{ identityToken }`; the server address must be non-empty and at least one
+credential form is required. For example, infra can store a `GHCR_TOKEN`
+deployer secret and the package resolves it with `ctx.secrets` and registers
+`ghcr.io` before resolving or creating services:
+
+```ts
+import type { DeployContext } from "@dldc/deployer-sdk";
+
+export default async function deploy(ctx: DeployContext) {
+  const { values } = await ctx.secrets.ensure({
+    ghcr: { GHCR_TOKEN: { description: "GitHub Container Registry token" } },
+  });
+  await ctx.registry.login("ghcr.io", {
+    username: "your-github-username",
+    password: values.ghcr.GHCR_TOKEN,
+  });
+
+  const image = await ctx.image.resolve("ghcr.io/owner/app:latest");
+  // create/update services using the digest-pinned image
+}
+```
+
+Runtime credentials are kept in controller memory only (never written to disk
+or logged, and cleared when the controller restarts), so they must be
+registered again by each apply/redeploy. They overlay the re-read Docker config
+file using the same key normalization and most-specific host/path matching: a
+runtime entry overrides the file entry with the same normalized key, while
+file entries remain the fallback. Both `ctx.image.resolve` pulls and
+`ctx.service.create`/`update` (`X-Registry-Auth`) see the same runtime
+credentials. Invalid input fails without including secret values in the error
+message. Never include real secret values in package source or logs.
 
 ### Deleting services
 

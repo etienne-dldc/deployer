@@ -1,4 +1,5 @@
 import type {
+  RegistryCredentials,
   RunInfo,
   SecretDeclaration,
   SecretType,
@@ -8,7 +9,7 @@ import type {
   WaitServiceOptions,
 } from "@dldc/deployer-api";
 
-export type { SecretDeclaration, SecretType };
+export type { RegistryCredentials, SecretDeclaration, SecretType };
 
 /** Run log sink. Lines are streamed into the apply result. */
 export interface DeployLogger {
@@ -80,6 +81,16 @@ export interface DeployImageApi {
   resolve(ref: string): Promise<string>;
 }
 
+export interface DeployRegistryApi {
+  /**
+   * Register private-registry credentials for this controller process.
+   *
+   * Runtime credentials stay in memory only, are not logged, override matching
+   * host Docker config entries, and are re-registered by each apply/redeploy.
+   */
+  login(serverAddress: string, credentials: RegistryCredentials): Promise<null>;
+}
+
 /**
  * What a deploy package receives when it runs.
  *
@@ -99,6 +110,7 @@ export interface DeployContext {
   readonly network: DeployNetworkApi;
   readonly secrets: DeploySecretsApi;
   readonly image: DeployImageApi;
+  readonly registry: DeployRegistryApi;
   /** Compare a desired config with `inspect().config`, ignoring map ordering. */
   equal(a: unknown, b: unknown): boolean;
   /** Read a file from the package. Rejects paths outside it. */

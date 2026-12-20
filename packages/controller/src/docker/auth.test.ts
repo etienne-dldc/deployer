@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -149,6 +149,204 @@ describe("Docker registry auth", () => {
       serveraddress: "ghcr.io",
     });
     expect(missing.authForImage("nginx:latest")).toBeUndefined();
+  });
+
+  it("matches runtime credentials by normalized host, path and identity token", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deployer-docker-auth-"));
+    directories.push(directory);
+    const store = createDockerAuthStore(join(directory, "config.json"));
+
+    store.authenticate("https://ghcr.io/", { username: "runtime-user", password: "runtime-pass" });
+    expect(store.authForImage("ghcr.io/team/app:latest")).toEqual({
+      username: "runtime-user",
+      password: "runtime-pass",
+      serveraddress: "https://ghcr.io/",
+    });
+
+    store.authenticate("https://index.docker.io/v1/", { identityToken: "hub-token" });
+    expect(store.authForImage("nginx:latest")).toEqual({
+      identitytoken: "hub-token",
+      serveraddress: "https://index.docker.io/v1/",
+    });
+
+    store.authenticate("rg.fr-par.scw.cloud", { username: "host", password: "host-pass" });
+    store.authenticate("rg.fr-par.scw.cloud/namespace-dldc-prod/", {
+      username: "namespace",
+      password: "namespace-pass",
+    });
+    expect(
+      store.authForImage("rg.fr-par.scw.cloud/namespace-dldc-prod/etienne-dldc/app:latest"),
+    ).toMatchObject({ username: "namespace" });
+    expect(store.authForImage("rg.fr-par.scw.cloud/namespace-other/app:latest")).toMatchObject({
+      username: "host",
+    });
+
+    store.authenticate("rg.fr-par.scw.cloud/namespace-dldc-prod", {
+      identityToken: "replacement-token",
+    });
+    expect(
+      store.authForImage("rg.fr-par.scw.cloud/namespace-dldc-prod/etienne-dldc/app:latest"),
+    ).toEqual({
+      identitytoken: "replacement-token",
+      serveraddress: "rg.fr-par.scw.cloud/namespace-dldc-prod",
+    });
+  });
+
+  it("overlays runtime credentials on the Docker config file with most-specific matching", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deployer-docker-auth-"));
+    directories.push(directory);
+    const path = join(directory, "config.json");
+    await writeFile(
+      path,
+      JSON.stringify({
+        auths: {
+          "ghcr.io": { username: "file-gh", password: "file-gh-pass" },
+          "https://index.docker.io/v1/": { username: "file-hub", password: "file-hub-pass" },
+          "rg.fr-par.scw.cloud/namespace-dldc-prod": {
+            username: "file-namespace",
+            password: "file-namespace-pass",
+          },
+        },
+      }),
+    );
+    const store = createDockerAuthStore(path);
+
+    // Same normalized key: runtime overrides the file.
+    store.authenticate("ghcr.io", { username: "runtime-gh", password: "runtime-gh-pass" });
+    expect(store.authForImage("ghcr.io/etienne-dldc/app:latest")).toEqual({
+      username: "runtime-gh",
+      password: "runtime-gh-pass",
+      serveraddress: "ghcr.io",
+    });
+
+    // File remains the fallback for keys not registered at runtime.
+    expect(store.authForImage("nginx:latest")).toEqual({
+      username: "file-hub",
+      password: "file-hub-pass",
+      serveraddress: "https://index.docker.io/v1/",
+    });
+
+    // Complement: runtime host key covers repositories absent from the file.
+    store.authenticate("localhost:5000", { username: "local", password: "local-pass" });
+    expect(store.authForImage("localhost:5000/team/app:v1")).toEqual({
+      username: "local",
+      password: "local-pass",
+      serveraddress: "localhost:5000",
+    });
+
+    // Most-specific matching still applies across the merged entries.
+    store.authenticate("rg.fr-par.scw.cloud", {
+      username: "runtime-host",
+      password: "runtime-host-pass",
+    });
+    expect(
+      store.authForImage("rg.fr-par.scw.cloud/namespace-dldc-prod/etienne-dldc/app:latest"),
+    ).toMatchObject({ username: "file-namespace" });
+    expect(store.authForImage("rg.fr-par.scw.cloud/namespace-other/app:latest")).toMatchObject({
+      username: "runtime-host",
+    });
+
+    // Runtime same-key path entry overrides the file path entry.
+    store.authenticate("rg.fr-par.scw.cloud/namespace-dldc-prod/", {
+      username: "runtime-namespace",
+      password: "runtime-namespace-pass",
+    });
+    expect(
+      store.authForImage("rg.fr-par.scw.cloud/namespace-dldc-prod/etienne-dldc/app:latest"),
+    ).toMatchObject({ username: "runtime-namespace" });
+  });
+
+  it("keeps runtime credentials in memory and never writes the Docker config", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deployer-docker-auth-"));
+    directories.push(directory);
+
+    const missingPath = join(directory, "missing.json");
+    const missingStore = createDockerAuthStore(missingPath);
+    missingStore.authenticate("ghcr.io", { username: "runtime", password: "runtime-pass" });
+    expect(missingStore.authForImage("ghcr.io/team/app")).toMatchObject({ username: "runtime" });
+    await expect(stat(missingPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const path = join(directory, "config.json");
+    const original = JSON.stringify({
+      auths: {
+        "registry.example.com": { username: "file-user", password: "file-pass" },
+      },
+    });
+    await writeFile(path, original);
+    const store = createDockerAuthStore(path);
+    store.authenticate("ghcr.io", { username: "runtime", password: "runtime-pass" });
+    await expect(readFile(path, "utf8")).resolves.toBe(original);
+  });
+
+  it("validates runtime credentials without leaking secrets", async () => {
+    const store = createDockerAuthStore("/unused/docker-config.json");
+    const cases: Array<{ server: unknown; credentials: unknown; secrets: string[] }> = [
+      {
+        server: "",
+        credentials: { username: "secret-user", password: "secret-pass" },
+        secrets: ["secret-user", "secret-pass"],
+      },
+      {
+        server: "   ",
+        credentials: { username: "secret-user", password: "secret-pass" },
+        secrets: ["secret-user", "secret-pass"],
+      },
+      {
+        server: "ghcr.io",
+        credentials: {},
+        secrets: [],
+      },
+      {
+        server: "ghcr.io",
+        credentials: { username: "secret-user" },
+        secrets: ["secret-user"],
+      },
+      {
+        server: "ghcr.io",
+        credentials: { password: "secret-pass" },
+        secrets: ["secret-pass"],
+      },
+      {
+        server: "ghcr.io",
+        credentials: { username: "secret-user", password: "" },
+        secrets: ["secret-user"],
+      },
+      {
+        server: "ghcr.io",
+        credentials: { identityToken: "" },
+        secrets: [],
+      },
+      {
+        server: "ghcr.io",
+        credentials: null,
+        secrets: [],
+      },
+      {
+        server: 42,
+        credentials: { identityToken: "secret-identity" },
+        secrets: ["secret-identity"],
+      },
+    ];
+
+    for (const testCase of cases) {
+      let message = "";
+      try {
+        store.authenticate(testCase.server as string, testCase.credentials as never);
+        throw new Error("expected authenticate to reject");
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/registry/);
+      for (const secret of testCase.secrets) {
+        expect(message).not.toContain(secret);
+      }
+    }
+
+    store.authenticate("ghcr.io", { identityToken: "valid-identity-token" });
+    expect(store.authForImage("ghcr.io/team/app")).toEqual({
+      identitytoken: "valid-identity-token",
+      serveraddress: "ghcr.io",
+    });
   });
 
   it("ignores malformed entries and image references", () => {

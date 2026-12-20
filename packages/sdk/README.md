@@ -13,4 +13,7 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 }
 ```
 
-See the [repository README](https://github.com/etienne-dldc/deployer#readme) for the deploy package contract and the full `DeployContext` API.
+`DeployContext` also exposes `secrets`, `image`, and `registry.login(...)` for
+private-registry credentials. See the
+[repository README](https://github.com/etienne-dldc/deployer#readme) for the
+deploy package contract and the full `DeployContext` API.

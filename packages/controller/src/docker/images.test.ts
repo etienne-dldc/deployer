@@ -76,6 +76,7 @@ describe("createImageManager", () => {
     });
     const dockerAuth = {
       authForImage: (image: string) => (image.startsWith("ghcr.io/") ? auth : undefined),
+      authenticate: () => undefined,
     };
     const manager = createImageManager(fake.docker, { dockerAuth });
 

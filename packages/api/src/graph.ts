@@ -171,6 +171,13 @@ export interface SecretSnapshotWire {
   undeclared: string[];
 }
 
+/** Runtime credentials registered by a deploy package for a private registry. */
+export interface RegistryCredentials {
+  username?: string;
+  password?: string;
+  identityToken?: string;
+}
+
 /**
  * The ts-api schema. The same `Graph` is the server's resolver contract and the
  * client's type source. Keep this file self-contained and declarations-only:
@@ -200,5 +207,9 @@ export interface Graph {
   };
   image: {
     resolve: (ref: string) => string;
+  };
+  registry: {
+    /** Register in-memory credentials for a private registry. */
+    login: (serverAddress: string, credentials: RegistryCredentials) => null;
   };
 }
