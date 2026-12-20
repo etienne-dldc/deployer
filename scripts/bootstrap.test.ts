@@ -35,14 +35,38 @@ describe("bootstrap-server.sh", () => {
     expect(script).toContain("-v /root/.docker:/root/.docker:ro");
     expect(script).toContain("DEPLOYER_DOCKER_CONFIG=/root/.docker/config.json");
   });
+
+  it("creates the deployer-api overlay network and attaches the controller", async () => {
+    const script = await readFile(scriptPath, "utf8");
+    expect(script).toContain('DEPLOYER_API_NETWORK="deployer-api"');
+    expect(script).toContain("ensure_deployer_network");
+    expect(script).toContain(
+      'docker network create --driver overlay --attachable "$DEPLOYER_API_NETWORK"',
+    );
+    expect(script).toMatch(/ensure_swarm\n\s+ensure_deployer_network/);
+    expect(script).toContain("attach_controller_to_network");
+    expect(script).toContain('docker network connect "$DEPLOYER_API_NETWORK" "$CONTAINER_NAME"');
+    expect(script).toContain("-p 127.0.0.1:8787:8787");
+
+    const start = script.indexOf("start_controller() {");
+    const run = script.indexOf("docker run -d \\", start);
+    const attach = script.indexOf("attach_controller_to_network", run);
+    const ready = script.indexOf("local ready=0", run);
+    expect(start).toBeGreaterThan(-1);
+    expect(run).toBeGreaterThan(start);
+    expect(attach).toBeGreaterThan(run);
+    expect(ready).toBeGreaterThan(attach);
+  });
 });
 
 describe("Docker publish workflow", () => {
-  it("publishes the controller and runner-base images with matching tags", async () => {
+  it("publishes the controller, runner-base and web images with matching tags", async () => {
     const workflow = await readFile(workflowPath, "utf8");
     expect(workflow).toContain("images: ghcr.io/${{ github.repository }}");
     expect(workflow).toContain("images: ghcr.io/${{ github.repository }}-runner-base");
+    expect(workflow).toContain("images: ghcr.io/${{ github.repository }}-web");
     expect(workflow).toContain("docker/runner-base/Dockerfile");
+    expect(workflow).toContain("docker/web/Dockerfile");
     expect(workflow).toContain("pnpm build:harness");
   });
 });

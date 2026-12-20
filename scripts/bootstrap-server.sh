@@ -10,6 +10,7 @@ DATA_DIR="${DEPLOYER_DATA_DIR:-/root/deployer-data}"
 CONTROLLER_IMAGE="${DEPLOYER_CONTROLLER_IMAGE:-ghcr.io/etienne-dldc/deployer:latest}"
 RUNNER_IMAGE="${DEPLOYER_RUNNER_IMAGE:-ghcr.io/etienne-dldc/deployer-runner-base:latest}"
 CONTAINER_NAME="deployer-controller"
+DEPLOYER_API_NETWORK="deployer-api"
 TOKEN_FILE="/etc/deployer/token"
 CONTROLLER_ENV_FILE="/etc/deployer/controller.env"
 APPLY_PATH="/usr/local/bin/deployer-apply.mjs"
@@ -165,6 +166,15 @@ ensure_swarm() {
       die "Docker Swarm state is '${state:-unknown}'; expected active or inactive."
       ;;
   esac
+}
+
+ensure_deployer_network() {
+  if docker network inspect "$DEPLOYER_API_NETWORK" >/dev/null 2>&1; then
+    log "Docker overlay network $DEPLOYER_API_NETWORK is already present"
+    return
+  fi
+  log "Creating attachable overlay network $DEPLOYER_API_NETWORK"
+  docker network create --driver overlay --attachable "$DEPLOYER_API_NETWORK" >/dev/null
 }
 
 ensure_paths() {
@@ -435,6 +445,17 @@ pull_image() {
   fi
 }
 
+attach_controller_to_network() {
+  if docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' \
+    "$DEPLOYER_API_NETWORK" 2>/dev/null |
+    tr ' ' '\n' | grep -Fxq "$CONTAINER_NAME"; then
+    log "Controller is already attached to $DEPLOYER_API_NETWORK"
+    return
+  fi
+  log "Attaching controller $CONTAINER_NAME to $DEPLOYER_API_NETWORK"
+  docker network connect "$DEPLOYER_API_NETWORK" "$CONTAINER_NAME" >/dev/null
+}
+
 start_controller() {
   pull_image "$CONTROLLER_IMAGE"
   pull_image "$RUNNER_IMAGE"
@@ -457,6 +478,8 @@ start_controller() {
     -v /root/.docker:/root/.docker:ro \
     -v "$DATA_DIR:$DATA_DIR" \
     "$CONTROLLER_IMAGE" >/dev/null
+
+  attach_controller_to_network
 
   local ready=0 state
   for ((i = 0; i < 60; i++)); do
@@ -482,6 +505,7 @@ main() {
   validate_config
   ensure_docker
   ensure_swarm
+  ensure_deployer_network
   ensure_paths
   ensure_user
   ensure_node
@@ -492,6 +516,7 @@ main() {
   start_controller
   log "Bootstrap complete"
   log "  controller container: $CONTAINER_NAME ($CONTROLLER_IMAGE)"
+  log "  deployer-api network: $DEPLOYER_API_NETWORK (attachable)"
   log "  runner image:         $RUNNER_IMAGE"
   log "  data dir:             $DATA_DIR"
   log "  token file:           $TOKEN_FILE (0600, owner $DEPLOYER_USER)"

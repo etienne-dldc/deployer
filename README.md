@@ -138,7 +138,11 @@ the `ghcr.io/etienne-dldc/deployer-web` image built from it) behind the same
 reverse proxy that authenticates the UI and forwards `POST /api/graph` to the
 controller (default `http://127.0.0.1:8787`). The app uses root-relative URLs
 and a client-side router, so serve `index.html` as the fallback for unknown
-paths. Example nginx site:
+paths. When the reverse proxy runs in Swarm, it can reach the controller over
+the internal attachable `deployer-api` overlay as `deployer-controller:8787`;
+bootstrap creates that network and attaches the controller to it, while the
+controller's published port stays bound to `127.0.0.1:8787` on the host.
+Example nginx site:
 
 ```nginx
 server {
@@ -560,6 +564,9 @@ The script is idempotent and:
 - verifies Docker, initializes a Swarm manager with
   `docker swarm init --task-history-limit 1` when inactive, and leaves an active
   manager alone;
+- creates the attachable Swarm overlay network `deployer-api` when missing, so
+  Swarm services such as the infra Caddy can resolve `deployer-controller:8787`
+  over the internal overlay;
 - creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` as the base for infra bind
   mounts (the controller also creates missing bind mount source directories
   automatically), `/etc/deployer`, and `/root/.docker` (`0700`) for host
@@ -581,9 +588,11 @@ The script is idempotent and:
   `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
   writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller;
 - pulls the controller and runner-base images, replaces the
-  `deployer-controller` container (`--restart unless-stopped`), mounting the
-  Docker socket, `/root/.docker` read-only, and `$DEPLOYER_DATA_DIR` at the same
-  absolute path, binding only `127.0.0.1:8787:8787`, and waits for `/status`.
+  `deployer-controller` container (`--restart unless-stopped`), attaches it to
+  the `deployer-api` overlay, mounting the Docker socket, `/root/.docker`
+  read-only, and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
+  `127.0.0.1:8787:8787` (the controller stays loopback-only and is never
+  published publicly), and waits for `/status`.
 - on re-run, updates the apply script, secrets CLI and controller container in
   place without touching deploy history, secret values, or data under
   `$DEPLOYER_DATA_DIR`.
@@ -655,7 +664,11 @@ fallback (so `/services` and `/secrets` deep links work), immutable caching for
 hashed `/assets`, and `no-cache` for `index.html`. It contains no authentication
 and no API proxy: put your authenticating reverse proxy in front of it and route
 same-origin `POST /api/graph` to the controller (see
-[Management web app](#management-web-app)).
+[Management web app](#management-web-app)). The controller stays bound to
+`127.0.0.1:8787` on the host; bootstrap creates the internal attachable
+`deployer-api` overlay and attaches the controller so a Swarm reverse proxy
+(such as infra's Caddy) can reach `deployer-controller:8787` without exposing
+the controller port publicly.
 
 The controller can also be run manually; remember that `DEPLOYER_DATA_DIR` must
 be a host path mounted at the same absolute location and that Swarm must be
