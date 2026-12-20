@@ -47,11 +47,70 @@ describe("parseArgs", () => {
       DEPLOY_HOST: "env-host",
       DEPLOY_USER: "env-user",
       DEPLOY_KEY: "/env/key",
+      DEPLOY_MESSAGE: "env message",
     });
 
     expect(options.host).toBe("flag-host");
     expect(options.user).toBe("flag-user");
     expect(options.identity).toBe("/env/key");
+    expect(options.message).toBe("env message");
+  });
+
+  it("parses redeploy with no package path and environment defaults", () => {
+    expect(parseArgs(["redeploy"], base)).toEqual({
+      host: "deploy.example.com",
+      user: "deployer",
+      dryRun: false,
+    });
+    expect(
+      parseArgs(["redeploy", "--dry-run"], {
+        DEPLOY_HOST: "server",
+        DEPLOY_USER: "env-user",
+        DEPLOY_KEY: "/env/key",
+        DEPLOY_PORT: "2222",
+        DEPLOY_MESSAGE: "hourly refresh",
+      }),
+    ).toEqual({
+      message: "hourly refresh",
+      host: "server",
+      user: "env-user",
+      identity: "/env/key",
+      port: 2222,
+      dryRun: true,
+    });
+  });
+
+  it("parses redeploy flags and prefers them over the environment", () => {
+    expect(
+      parseArgs(
+        [
+          "redeploy",
+          "--host",
+          "flag-host",
+          "--user",
+          "flag-user",
+          "--identity",
+          "/tmp/key",
+          "--port",
+          "2200",
+          "--message",
+          "hourly image refresh",
+        ],
+        {
+          DEPLOY_HOST: "env-host",
+          DEPLOY_USER: "env-user",
+          DEPLOY_KEY: "/env/key",
+          DEPLOY_MESSAGE: "env message",
+        },
+      ),
+    ).toEqual({
+      message: "hourly image refresh",
+      host: "flag-host",
+      user: "flag-user",
+      identity: "/tmp/key",
+      port: 2200,
+      dryRun: false,
+    });
   });
 
   it("requires a host", () => {
@@ -62,15 +121,23 @@ describe("parseArgs", () => {
     expect(() => parseArgs([], base)).toThrow(UsageError);
     expect(() => parseArgs(["push", "a.tgz"], base)).toThrow(/unknown command/);
     expect(() => parseArgs(["deploy"], base)).toThrow(/missing <package.tgz>/);
+    expect(() => parseArgs(["deploy", "--dry-run"], base)).toThrow(/missing <package.tgz>/);
     expect(() => parseArgs(["deploy", "a.tgz", "--nope"], base)).toThrow(/unknown option/);
     expect(() => parseArgs(["deploy", "a.tgz", "--message"], base)).toThrow(/needs a value/);
     expect(() => parseArgs(["deploy", "a.tgz", "--port", "0"], base)).toThrow(/invalid ssh port/);
+    expect(() => parseArgs(["redeploy", "a.tgz"], base)).toThrow(/unexpected argument/);
+    expect(() => parseArgs(["redeploy", "--message"], base)).toThrow(/needs a value/);
+    expect(() => parseArgs(["redeploy", "--nope"], base)).toThrow(/unknown option/);
+    expect(() => parseArgs(["redeploy"], {})).toThrow(/missing host/);
   });
 
   it("treats help as a request, not an error", () => {
     expect(() => parseArgs(["--help"], base)).toThrow(HelpRequested);
     expect(() => parseArgs(["-h"], base)).toThrow(HelpRequested);
     expect(() => parseArgs(["deploy", "a.tgz", "--help"], base)).toThrow(HelpRequested);
+    expect(() => parseArgs(["deploy", "--help"], base)).toThrow(HelpRequested);
+    expect(() => parseArgs(["redeploy", "--help"], base)).toThrow(HelpRequested);
+    expect(() => parseArgs(["redeploy", "-h"], base)).toThrow(HelpRequested);
   });
 });
 
@@ -87,6 +154,7 @@ describe("sanitizeMessage", () => {
 
   it("falls back and truncates", () => {
     expect(sanitizeMessage("\n\t")).toBe("manual deploy");
+    expect(sanitizeMessage(";;;", "manual redeploy")).toBe("manual redeploy");
     expect(sanitizeMessage("a".repeat(200))).toHaveLength(140);
   });
 });

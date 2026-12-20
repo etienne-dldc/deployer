@@ -4,7 +4,12 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { isAuthorized } from "./auth.ts";
 import type { Config } from "./config.ts";
-import type { ApplyRequest, ApplyResult } from "./pipeline/apply.ts";
+import {
+  NoDeployHistoryError,
+  type ApplyRequest,
+  type ApplyResult,
+  type RedeployRequest,
+} from "./pipeline/apply.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
 import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
 import { SecretsStore } from "./secrets/store.ts";
@@ -16,6 +21,7 @@ import { InvalidPackageError } from "../artifact/errors.ts";
 export const MAX_APPLY_BYTES = 20 * 1024 * 1024;
 
 export type ApplyHandler = (request: ApplyRequest) => Promise<ApplyResult>;
+export type RedeployHandler = (request: RedeployRequest) => Promise<ApplyResult>;
 
 /** The subset of ServiceManager the public services API needs. */
 export interface ServicesApi {
@@ -30,6 +36,7 @@ export function createApp(
   secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
   services?: ServicesApi,
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
+  redeploy?: RedeployHandler,
 ): Hono {
   const app = new Hono();
 
@@ -46,6 +53,13 @@ export function createApp(
       throw new Error("services API is not configured");
     }
     return services;
+  };
+
+  const requireRedeploy = (): RedeployHandler => {
+    if (redeploy === undefined) {
+      throw new Error("redeploy API is not configured");
+    }
+    return redeploy;
   };
 
   app.get("/status", (context) => context.text("ok"));
@@ -73,6 +87,22 @@ export function createApp(
       return context.json(result);
     } catch (error) {
       if (error instanceof InvalidPackageError) {
+        return context.json({ error: error.message }, 400);
+      }
+      throw error;
+    }
+  });
+
+  app.post("/api/redeploy", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+
+    try {
+      const result = await requireRedeploy()({ message: context.req.query("message") });
+      return context.json(result);
+    } catch (error) {
+      if (error instanceof NoDeployHistoryError) {
         return context.json({ error: error.message }, 400);
       }
       throw error;
@@ -195,11 +225,12 @@ export function createServer(
   secrets: SecretsStore = new SecretsStore(join(config.rootDir, "secrets")),
   services?: ServicesApi,
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
+  redeploy?: RedeployHandler,
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
   return createAdaptorServer({
-    fetch: createApp(config, apply, secrets, services, obsolete).fetch,
+    fetch: createApp(config, apply, secrets, services, obsolete, redeploy).fetch,
   }) as Server;
 }
 

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceConfig, ServiceState } from "../sdk/graph.ts";
 import type { Config } from "./config.ts";
-import type { ApplyHandler, ServicesApi } from "./server.ts";
+import { NoDeployHistoryError } from "./pipeline/apply.ts";
+import type { ApplyHandler, RedeployHandler, ServicesApi } from "./server.ts";
 import { MAX_APPLY_BYTES, createServer } from "./server.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
@@ -67,7 +68,10 @@ function createFakeServices(initial: ServiceState[] = []) {
   return { api, services, removed };
 }
 
-async function startServer(apply: ApplyHandler = success): Promise<string> {
+async function startServer(
+  apply: ApplyHandler = success,
+  redeploy?: RedeployHandler,
+): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "deployer-server-"));
   directories.push(directory);
   const secrets = new SecretsStore(join(directory, "secrets"));
@@ -77,6 +81,7 @@ async function startServer(apply: ApplyHandler = success): Promise<string> {
     secrets,
     createFakeServices().api,
     new ObsoleteStore(directory),
+    redeploy,
   );
   return listen(server);
 }
@@ -195,6 +200,49 @@ describe("controller server", () => {
       body: new Uint8Array(MAX_APPLY_BYTES + 1),
     });
     expect(big.status).toBe(413);
+  });
+
+  it("redeploys the last package with auth and an optional message", async () => {
+    let received: { message?: string } | undefined;
+    const baseUrl = await startServer(success, async (request) => {
+      received = request;
+      return { runId: "run-2", commit: "abcdef", status: "success", logs: "redeployed\n" };
+    });
+
+    const unauthorized = await fetch(`${baseUrl}/api/redeploy`, { method: "POST" });
+    expect(unauthorized.status).toBe(401);
+    await expect(unauthorized.json()).resolves.toEqual({ error: "unauthorized" });
+
+    const response = await fetch(`${baseUrl}/api/redeploy?message=hourly+image+refresh`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/octet-stream",
+      },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      runId: "run-2",
+      commit: "abcdef",
+      status: "success",
+      logs: "redeployed\n",
+    });
+    expect(received).toEqual({ message: "hourly image refresh" });
+  });
+
+  it("maps a redeploy with no history to 400", async () => {
+    const baseUrl = await startServer(success, async () => {
+      throw new NoDeployHistoryError();
+    });
+
+    const response = await fetch(`${baseUrl}/api/redeploy`, {
+      method: "POST",
+      headers: authHeaders,
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "no deploy history to redeploy" });
   });
 
   it("returns 404 for every other route", async () => {

@@ -88,7 +88,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `/api/services` and `/api/secrets` |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and `/api/secrets` |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
@@ -109,14 +109,20 @@ pnpm build
 npm pack --pack-destination artifacts
 
 npx @dldc/deployer-cli deploy artifacts/*.tgz
+
+# or, later, re-apply the last stored package without rebuilding
+npx @dldc/deployer-cli redeploy --message "hourly image refresh"
 ```
 
 The CLI validates the package locally (same code as the server, same messages),
 prints a summary, streams the file over SSH to the host, forwards the run log,
-and exits with the remote status. `--message`, `--host`, `--user`,
-`--identity`, `--port` and `--dry-run` are available; `DEPLOY_HOST`,
-`DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_MESSAGE` are the environment
-equivalents. The controller host and key are the only configuration.
+and exits with the remote status. `redeploy` sends no file and runs the remote
+`redeploy <message>` action; its message defaults to `manual redeploy` when
+neither `--message` nor `DEPLOY_MESSAGE` is set. `--message`, `--host`,
+`--user`, `--identity`, `--port` and `--dry-run` are available; `DEPLOY_HOST`,
+`DEPLOY_USER`, `DEPLOY_KEY`, `DEPLOY_PORT` and `DEPLOY_MESSAGE` are the
+environment equivalents. The controller host and key are the only
+configuration.
 
 The controller then:
 
@@ -133,6 +139,34 @@ The controller then:
 registry. Keep it private: bind it to `127.0.0.1` and let CI reach it over SSH
 (see [deployer-sandbox](https://github.com/etienne-sandbox/deployer-sandbox),
 which uses a key restricted to a single apply command).
+
+### Redeploying
+
+`POST /api/redeploy` requires the same `authorization: Bearer $DEPLOYER_TOKEN`
+header as `/api/apply` (`401 {"error":"unauthorized"}` otherwise). It accepts no
+archive body (any body is ignored) and an optional `?message=…` query. It
+re-applies the last stored package at the deploy repository's `HEAD`:
+
+1. if there is no deploy history yet, it returns `400
+   {"error":"no deploy history to redeploy"}` and creates no commit;
+2. otherwise it records a new history commit with the exact same package tree
+   and the message (default `<name>@<version> (<runId>)` from the stored
+   `package.json`, or `redeploy <short source sha>` when it is absent);
+3. it extracts that tree and runs the isolated runner container exactly like an
+   apply, with `ctx.run.commit` set to the new commit;
+4. it returns the same `{ runId, commit, status, logs }` JSON as `/api/apply`,
+   committing the staged obsolete set only on success and discarding it on
+   failure or timeout. A failed run still keeps its history commit.
+
+Redeploy shares the controller's serialized apply queue, so a redeploy and an
+apply cannot overlap, and the package itself resolves secrets, networks and
+images as usual.
+
+The forced-command script on the controller host must accept both remote forms:
+`deploy <message>` reads the package from stdin and posts it to `/api/apply`,
+while `redeploy <message>` sends no stdin and posts to `/api/redeploy`. Updating
+that host script is a cutover prerequisite and is not performed by this
+repository.
 
 ## Services
 
@@ -268,11 +302,14 @@ DEPLOYER_DATA_DIR=/root/deployer-data docker run --rm \
   ghcr.io/etienne-dldc/deployer:dev
 ```
 
-`/api/apply` controls Swarm, so it is not meant to be public. In CI, do not
-publish the port: run `ssh user@host 'deploy <message>'` with the package on
-stdin and a small remote script that posts it to `127.0.0.1:8787`. Restrict the
-key with `command="…/apply.mjs"` and `restrict` in `authorized_keys`, so it can
-only deploy; the controller's token never leaves the host.
+`/api/apply` and `/api/redeploy` control Swarm, so they are not meant to be
+public. In CI, do not publish the port: run `ssh user@host 'deploy <message>'`
+with the package on stdin, or `ssh user@host 'redeploy <message>'` with no
+input, and use a small remote script that dispatches those forced commands to
+`POST /api/apply` and `POST /api/redeploy` on `127.0.0.1:8787`. Restrict the key
+with `command="…/apply.mjs"` and `restrict` in `authorized_keys`, so it can only
+deploy; the controller's token never leaves the host. Supporting the `redeploy`
+form in that host script is a cutover prerequisite.
 
 Rebuild the runner image whenever the harness changes (`pnpm base:build`).
 

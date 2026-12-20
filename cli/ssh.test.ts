@@ -45,4 +45,24 @@ describe("sshArgs", () => {
       "deploy ship",
     ]);
   });
+
+  it("builds the redeploy forced-command invocation", () => {
+    expect(
+      sshArgs({
+        host: "server",
+        user: "deployer",
+        message: "hourly image refresh",
+        command: "redeploy",
+        batch: true,
+      }),
+    ).toEqual([
+      "-T",
+      "-o",
+      "StrictHostKeyChecking=accept-new",
+      "-o",
+      "BatchMode=yes",
+      "deployer@server",
+      "redeploy hourly image refresh",
+    ]);
+  });
 });

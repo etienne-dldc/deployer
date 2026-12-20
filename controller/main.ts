@@ -48,7 +48,14 @@ const orphans = await removeOrphanRuns(docker).catch((error: unknown) => {
   return 0;
 });
 
-const server = createServer(config, (request) => apply.apply(request), secrets, services, obsolete);
+const server = createServer(
+  config,
+  (request) => apply.apply(request),
+  secrets,
+  services,
+  obsolete,
+  (request) => apply.redeploy(request),
+);
 
 server.listen(config.port, config.host, () => {
   console.log(`deployer controller listening on http://${config.host}:${config.port}`);

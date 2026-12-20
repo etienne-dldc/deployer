@@ -1,6 +1,5 @@
-/** Options parsed from the command line and environment. */
-export interface DeployOptions {
-  file: string;
+/** Options shared by the deploy and redeploy commands. */
+export interface CommonOptions {
   message?: string;
   host: string;
   user: string;
@@ -8,6 +7,16 @@ export interface DeployOptions {
   port?: number;
   dryRun: boolean;
 }
+
+/** Options parsed from the command line and environment for `deploy`. */
+export interface DeployOptions extends CommonOptions {
+  file: string;
+}
+
+/** Options parsed from the command line and environment for `redeploy`. */
+export interface RedeployOptions extends CommonOptions {}
+
+export type CliOptions = DeployOptions | RedeployOptions;
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -24,27 +33,32 @@ export class HelpRequested extends Error {
   }
 }
 
-export const USAGE = `usage: deployer deploy <package.tgz> [options]
+export const USAGE = `usage:
+  deployer deploy <package.tgz> [options]
+  deployer redeploy [options]
 
-The argument is the .tgz produced by \`npm pack\` (or \`pnpm pack\`) after the
+\`deploy\` sends the .tgz produced by \`npm pack\` (or \`pnpm pack\`) after the
 package is built. Building and packing belong to the deploy repository.
+\`redeploy\` sends no package: it asks the controller to apply the last stored
+package again without a build.
 
 options:
   --message <text>    message recorded in the deploy history
+                      (redeploy default: manual redeploy)
   --host <host>       host running the controller (or DEPLOY_HOST)
   --user <user>       ssh user (default: deployer, or DEPLOY_USER)
   --identity <path>   ssh private key (default: DEPLOY_KEY, else ssh config)
   --port <port>       ssh port (default: 22)
-  --dry-run           validate the package and print the command, do not send
+  --dry-run           print the command instead of sending
   -h, --help          show this message`;
 
 /**
- * Parse `deploy <file> [options]`.
+ * Parse `deploy <file> [options]` or `redeploy [options]`.
  *
  * `--host` also accepts `user@host`, which saves repeating `--user` in CI.
  */
-export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): DeployOptions {
-  const [command, file, ...rest] = argv;
+export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): CliOptions {
+  const [command, ...args] = argv;
 
   if (command === "-h" || command === "--help") {
     throw new HelpRequested();
@@ -52,38 +66,49 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): DeployOptions
   if (command === undefined) {
     throw new UsageError(USAGE);
   }
-  if (command !== "deploy") {
+
+  let file: string | undefined;
+  let optionArgs: string[];
+  if (command === "deploy") {
+    file = args[0];
+    if (file === "-h" || file === "--help") {
+      throw new HelpRequested();
+    }
+    if (file === undefined || file.startsWith("-")) {
+      throw new UsageError(`missing <package.tgz>\n\n${USAGE}`);
+    }
+    optionArgs = args.slice(1);
+  } else if (command === "redeploy") {
+    optionArgs = args;
+  } else {
     throw new UsageError(`unknown command: ${command}\n\n${USAGE}`);
   }
-  if (file === undefined) {
-    throw new UsageError(`missing <package.tgz>\n\n${USAGE}`);
-  }
 
-  let message: string | undefined;
+  let message: string | undefined = env.DEPLOY_MESSAGE;
   let host = env.DEPLOY_HOST;
   let user = env.DEPLOY_USER;
   let identity = env.DEPLOY_KEY;
   let port = parsePort(env.DEPLOY_PORT);
   let dryRun = false;
 
-  for (let index = 0; index < rest.length; index += 1) {
-    const arg = rest[index] ?? "";
+  for (let index = 0; index < optionArgs.length; index += 1) {
+    const arg = optionArgs[index] ?? "";
 
     switch (arg) {
       case "--message":
-        message = nextValue(rest, ++index, "--message");
+        message = nextValue(optionArgs, ++index, "--message");
         break;
       case "--host":
-        host = nextValue(rest, ++index, "--host");
+        host = nextValue(optionArgs, ++index, "--host");
         break;
       case "--user":
-        user = nextValue(rest, ++index, "--user");
+        user = nextValue(optionArgs, ++index, "--user");
         break;
       case "--identity":
-        identity = nextValue(rest, ++index, "--identity");
+        identity = nextValue(optionArgs, ++index, "--identity");
         break;
       case "--port":
-        port = parsePort(nextValue(rest, ++index, "--port"));
+        port = parsePort(nextValue(optionArgs, ++index, "--port"));
         break;
       case "--dry-run":
         dryRun = true;
@@ -92,7 +117,10 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): DeployOptions
       case "--help":
         throw new HelpRequested();
       default:
-        throw new UsageError(`unknown option: ${arg}\n\n${USAGE}`);
+        if (arg.startsWith("-")) {
+          throw new UsageError(`unknown option: ${arg}\n\n${USAGE}`);
+        }
+        throw new UsageError(`unexpected argument: ${arg}\n\n${USAGE}`);
     }
   }
 
@@ -102,8 +130,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): DeployOptions
     throw new UsageError("missing host: pass --host or set DEPLOY_HOST");
   }
 
-  return {
-    file,
+  const common: CommonOptions = {
     ...(message === undefined ? {} : { message }),
     host: target.host,
     user: resolvedUser,
@@ -111,13 +138,16 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv): DeployOptions
     ...(port === undefined ? {} : { port }),
     dryRun,
   };
+
+  return file === undefined ? common : { file, ...common };
 }
 
 /**
  * The deploy message travels inside the SSH command, which the server only
- * accepts as `deploy <message>` with a conservative character set.
+ * accepts as `deploy <message>` or `redeploy <message>` with a conservative
+ * character set.
  */
-export function sanitizeMessage(raw: string): string {
+export function sanitizeMessage(raw: string, fallback = "manual deploy"): string {
   const cleaned = raw
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[^A-Za-z0-9 @._:/()#-]+/g, "")
@@ -125,7 +155,7 @@ export function sanitizeMessage(raw: string): string {
     .trim()
     .slice(0, 140);
 
-  return cleaned === "" ? "manual deploy" : cleaned;
+  return cleaned === "" ? fallback : cleaned;
 }
 
 function nextValue(args: string[], index: number, flag: string): string {

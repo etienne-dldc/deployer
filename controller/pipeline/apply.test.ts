@@ -1,6 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import type Docker from "dockerode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,15 +22,26 @@ vi.mock("./run.ts", () => ({
   runDeployContainer,
 }));
 
-import { createApplyService, type ApplyService } from "./apply.ts";
+import { NoDeployHistoryError, createApplyService, type ApplyService } from "./apply.ts";
+
+const exec = promisify(execFile);
+const packageManifest = {
+  name: "test-deploy",
+  version: "0.0.0",
+  type: "module",
+  main: "index.js",
+  deployer: { api: 2 },
+};
 
 let directory: string;
+let repository: DeployRepository;
 let obsolete: ObsoleteStore;
 let tokens: RunTokenStore;
 let apply: ApplyService;
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "deployer-apply-"));
+  repository = new DeployRepository(join(directory, "repo"));
   obsolete = new ObsoleteStore(directory);
   tokens = new RunTokenStore();
   runDeployContainer.mockReset();
@@ -36,13 +49,34 @@ beforeEach(async () => {
   apply = createApplyService({
     docker: {} as Docker,
     rootDir: directory,
-    repository: new DeployRepository(join(directory, "repo")),
+    repository,
     tokens,
     socketPath: join(directory, "run", "deployer.sock"),
     runnerImage: "deployer-runner-base:dev",
     obsolete,
   });
 });
+
+async function seedHistory(): Promise<string> {
+  return repository.commitWorktree(async (target) => {
+    await writeFile(join(target, "package.json"), `${JSON.stringify(packageManifest)}\n`);
+    await writeFile(join(target, "index.js"), "export default async () => {};\n");
+  }, "initial deploy");
+}
+
+async function headSubject(): Promise<string> {
+  const { stdout } = await exec("git", ["log", "-1", "--format=%s"], {
+    cwd: repository.directory,
+  });
+  return stdout.trim();
+}
+
+async function treeOf(commit: string): Promise<string> {
+  const { stdout } = await exec("git", ["rev-parse", `${commit}^{tree}`], {
+    cwd: repository.directory,
+  });
+  return stdout.trim();
+}
 
 afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
@@ -103,16 +137,161 @@ describe("apply obsolete set lifecycle", () => {
   });
 });
 
+describe("redeploy", () => {
+  it("re-runs the last stored package in a new commit with the same tree", async () => {
+    const source = await seedHistory();
+    const observed: {
+      runId?: string;
+      identityId?: string;
+      identityCommit?: string;
+      packageJson?: string;
+      image?: string;
+    } = {};
+
+    runDeployContainer.mockImplementation(async (_docker, options) => {
+      const identity = tokens.resolve(options.token);
+      observed.runId = options.runId;
+      observed.identityId = identity?.id;
+      observed.identityCommit = identity?.commit;
+      observed.image = options.image;
+      observed.packageJson = await readFile(join(options.packageDir, "package.json"), "utf8");
+      return { exitCode: 0, timedOut: false };
+    });
+
+    const result = await apply.redeploy({ message: "hourly image refresh" });
+
+    expect(result.status).toBe("success");
+    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.commit).not.toBe(source);
+    expect(observed).toEqual({
+      runId: result.runId,
+      identityId: result.runId,
+      identityCommit: result.commit,
+      image: "deployer-runner-base:dev",
+      packageJson: `${JSON.stringify(packageManifest)}\n`,
+    });
+    await expect(repository.headCommit()).resolves.toBe(result.commit);
+    await expect(treeOf(result.commit!)).resolves.toBe(await treeOf(source));
+    await expect(headSubject()).resolves.toBe("hourly image refresh");
+    expect(result.logs).toContain("redeploy started");
+    expect(result.logs).toContain(`source ${source}`);
+    expect(result.logs).toContain("redeploy succeeded");
+    expect(tokens.size).toBe(0);
+  });
+
+  it("defaults the redeploy commit message from the stored package.json", async () => {
+    await seedHistory();
+    runDeployContainer.mockResolvedValue({ exitCode: 0, timedOut: false });
+
+    const result = await apply.redeploy();
+    expect(result.status).toBe("success");
+    await expect(headSubject()).resolves.toBe(`test-deploy@0.0.0 (${result.runId.slice(0, 8)})`);
+  });
+
+  it("falls back to redeploy <source short sha> without a stored package.json", async () => {
+    const source = await repository.commitWorktree(async (target) => {
+      await writeFile(join(target, "index.js"), "export default async () => {};\n");
+    }, "initial deploy");
+    runDeployContainer.mockResolvedValue({ exitCode: 0, timedOut: false });
+
+    const result = await apply.redeploy();
+    expect(result.status).toBe("success");
+    await expect(headSubject()).resolves.toBe(`redeploy ${source.slice(0, 7)}`);
+  });
+
+  it("commits the staged obsolete set after a successful redeploy", async () => {
+    await obsolete.replace(["previous"]);
+    await seedHistory();
+    runDeployContainer.mockImplementation(async (_docker, options) => {
+      obsolete.setPending(options.runId, ["old-site", "old-site"]);
+      return { exitCode: 0, timedOut: false };
+    });
+
+    const result = await apply.redeploy({ message: "refresh" });
+    expect(result.status).toBe("success");
+    await expect(obsolete.read()).resolves.toEqual(["old-site"]);
+    expect(obsolete.pending(result.runId)).toBeUndefined();
+  });
+
+  it("keeps the new history commit but discards obsolete marks when the run fails or times out", async () => {
+    await obsolete.replace(["previous"]);
+    const source = await seedHistory();
+
+    runDeployContainer.mockImplementationOnce(async (_docker, options) => {
+      obsolete.setPending(options.runId, ["failed-mark"]);
+      return { exitCode: 1, timedOut: false };
+    });
+    const failed = await apply.redeploy({ message: "failing redeploy" });
+    expect(failed.status).toBe("failed");
+    expect(failed.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(failed.commit).not.toBe(source);
+    await expect(repository.headCommit()).resolves.toBe(failed.commit);
+    await expect(obsolete.read()).resolves.toEqual(["previous"]);
+    expect(obsolete.pending(failed.runId)).toBeUndefined();
+    expect(tokens.size).toBe(0);
+
+    runDeployContainer.mockImplementationOnce(async (_docker, options) => {
+      obsolete.setPending(options.runId, ["timed-out-mark"]);
+      return { exitCode: null, timedOut: true };
+    });
+    const timedOut = await apply.redeploy({ message: "timed out redeploy" });
+    expect(timedOut.status).toBe("failed");
+    expect(timedOut.logs).toContain("timed out");
+    await expect(obsolete.read()).resolves.toEqual(["previous"]);
+    expect(obsolete.pending(timedOut.runId)).toBeUndefined();
+    expect(tokens.size).toBe(0);
+  });
+
+  it("rejects redeploy with no history without creating a commit or running", async () => {
+    const failure = apply.redeploy({ message: "refresh" });
+    await expect(failure).rejects.toBeInstanceOf(NoDeployHistoryError);
+    await expect(failure).rejects.toThrow("no deploy history to redeploy");
+    await expect(repository.headCommit()).resolves.toBeNull();
+    expect(runDeployContainer).not.toHaveBeenCalled();
+    expect(tokens.size).toBe(0);
+  });
+
+  it("serializes apply and redeploy on the same queue", async () => {
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+
+    runDeployContainer
+      .mockImplementationOnce(async () => {
+        order.push("apply-start");
+        markStarted?.();
+        await gate;
+        order.push("apply-end");
+        return { exitCode: 0, timedOut: false };
+      })
+      .mockImplementationOnce(async () => {
+        order.push("redeploy-start");
+        return { exitCode: 0, timedOut: false };
+      });
+
+    const first = apply.apply({ tar: makePackage(), message: "initial" });
+    await firstStarted;
+    const second = apply.redeploy({ message: "refresh" });
+    expect(order).toEqual(["apply-start"]);
+
+    releaseFirst?.();
+    const [applyResult, redeployResult] = await Promise.all([first, second]);
+    expect(order).toEqual(["apply-start", "apply-end", "redeploy-start"]);
+    expect(applyResult.status).toBe("success");
+    expect(redeployResult.status).toBe("success");
+    expect(redeployResult.commit).not.toBe(applyResult.commit);
+  });
+});
+
 function makePackage(): Uint8Array {
-  const manifest = {
-    name: "test-deploy",
-    version: "0.0.0",
-    type: "module",
-    main: "index.js",
-    deployer: { api: 2 },
-  };
   const entries = [
-    { name: "package/package.json", content: `${JSON.stringify(manifest)}\n` },
+    { name: "package/package.json", content: `${JSON.stringify(packageManifest)}\n` },
     { name: "package/index.js", content: "export default async () => {};\n" },
   ];
   return new Uint8Array(gzipSync(makeTar(entries)));

@@ -15,6 +15,10 @@ export interface ApplyRequest {
   message?: string;
 }
 
+export interface RedeployRequest {
+  message?: string;
+}
+
 export type ApplyStatus = "success" | "failed";
 
 export interface ApplyResult {
@@ -24,8 +28,17 @@ export interface ApplyResult {
   logs: string;
 }
 
+/** Raised when a redeploy is requested on a controller with no deploy history. */
+export class NoDeployHistoryError extends Error {
+  constructor() {
+    super("no deploy history to redeploy");
+    this.name = "NoDeployHistoryError";
+  }
+}
+
 export interface ApplyService {
   apply(request: ApplyRequest): Promise<ApplyResult>;
+  redeploy(request?: RedeployRequest): Promise<ApplyResult>;
 }
 
 export interface ApplyServiceOptions {
@@ -65,6 +78,9 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     apply(request) {
       return queue.run(() => applyOnce(request));
     },
+    redeploy(request = {}) {
+      return queue.run(() => redeployOnce(request));
+    },
   };
 
   async function applyOnce(request: ApplyRequest): Promise<ApplyResult> {
@@ -88,41 +104,24 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
 
       commit = await options.repository.commitWorktree(
         (directory) => extractDeployPackage(pkg, directory),
-        commitMessage(request.message, pkg.manifest, runId),
+        commitMessage(
+          request.message,
+          `${pkg.manifest.name}@${pkg.manifest.version} (${runId.slice(0, 8)})`,
+        ),
       );
       log("info", `committed ${commit}`);
 
       await extractDeployPackage(pkg, packageDir);
-
-      const token = options.tokens.mint({ id: runId, commit, log });
-      try {
-        const result = await runDeployContainer(options.docker, {
-          image: options.runnerImage,
-          runId,
-          token,
-          packageDir,
-          workDir,
-          socketDir: dirname(options.socketPath),
-          timeoutMs: options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
-          onOutput: append,
-        });
-
-        if (result.timedOut) {
-          throw new Error(
-            `deploy run timed out after ${String(options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)}ms`,
-          );
-        }
-        if (result.exitCode !== 0) {
-          throw new Error(`deploy run exited with code ${String(result.exitCode)}`);
-        }
-      } finally {
-        options.tokens.revoke(token);
-      }
-
-      await obsolete.commitPending(runId);
-
-      log("info", "apply succeeded");
-      return { runId, commit, status: "success", logs: logs.join("") };
+      return await runPackage({
+        runId,
+        commit,
+        packageDir,
+        workDir,
+        logs,
+        append,
+        log,
+        kind: "apply",
+      });
     } catch (error) {
       log("error", errorMessage(error));
       return { runId, commit, status: "failed", logs: logs.join("") };
@@ -131,20 +130,137 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+
+  async function redeployOnce(request: RedeployRequest): Promise<ApplyResult> {
+    const source = await options.repository.headCommit();
+    if (source === null) {
+      throw new NoDeployHistoryError();
+    }
+
+    const runId = randomUUID();
+    const logs: string[] = [];
+    const append = (text: string) => logs.push(text);
+    const log = (level: LogLevel, message: string) => {
+      logs.push(`[${level}] ${message}\n`);
+    };
+
+    const workDir = join(workRoot, runId);
+    const packageDir = join(workDir, "deploy");
+    let commit: string | null = null;
+
+    try {
+      log("info", `redeploy started (${runId})`);
+      log("info", `source ${source}`);
+
+      commit = await options.repository.commitEmpty(
+        commitMessage(
+          request.message,
+          await storedPackageFallback(options.repository, source, runId),
+        ),
+      );
+      log("info", `committed ${commit}`);
+
+      await options.repository.extract(commit, packageDir);
+      return await runPackage({
+        runId,
+        commit,
+        packageDir,
+        workDir,
+        logs,
+        append,
+        log,
+        kind: "redeploy",
+      });
+    } catch (error) {
+      log("error", errorMessage(error));
+      return { runId, commit, status: "failed", logs: logs.join("") };
+    } finally {
+      obsolete.discardPending(runId);
+      await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async function runPackage(input: {
+    runId: string;
+    commit: string;
+    packageDir: string;
+    workDir: string;
+    logs: string[];
+    append: (text: string) => void;
+    log: (level: LogLevel, message: string) => void;
+    kind: "apply" | "redeploy";
+  }): Promise<ApplyResult> {
+    const { runId, commit, packageDir, workDir, logs, append, log, kind } = input;
+    const token = options.tokens.mint({ id: runId, commit, log });
+    try {
+      const result = await runDeployContainer(options.docker, {
+        image: options.runnerImage,
+        runId,
+        token,
+        packageDir,
+        workDir,
+        socketDir: dirname(options.socketPath),
+        timeoutMs: options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
+        onOutput: append,
+      });
+
+      if (result.timedOut) {
+        throw new Error(
+          `deploy run timed out after ${String(options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS)}ms`,
+        );
+      }
+      if (result.exitCode !== 0) {
+        throw new Error(`deploy run exited with code ${String(result.exitCode)}`);
+      }
+    } finally {
+      options.tokens.revoke(token);
+    }
+
+    await obsolete.commitPending(runId);
+
+    log("info", `${kind} succeeded`);
+    return { runId, commit, status: "success", logs: logs.join("") };
+  }
 }
 
-function commitMessage(
-  raw: string | undefined,
-  manifest: { name: string; version: string },
+async function storedPackageFallback(
+  repository: DeployRepository,
+  commit: string,
   runId: string,
-): string {
+): Promise<string> {
+  const raw = await repository.show(commit, "package.json");
+  if (raw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isPlainObject(parsed)) {
+        const { name, version } = parsed;
+        if (
+          typeof name === "string" &&
+          name !== "" &&
+          typeof version === "string" &&
+          version !== ""
+        ) {
+          return `${name}@${version} (${runId.slice(0, 8)})`;
+        }
+      }
+    } catch {
+      // Fall through to the commit-based message.
+    }
+  }
+
+  return `redeploy ${commit.slice(0, 7)}`;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function commitMessage(raw: string | undefined, fallback: string): string {
   const text = raw
     ?.replace(/[\r\n\t]+/g, " ")
     .trim()
     .slice(0, 200);
-  return text === undefined || text === ""
-    ? `${manifest.name}@${manifest.version} (${runId.slice(0, 8)})`
-    : text;
+  return text === undefined || text === "" ? fallback : text;
 }
 
 function errorMessage(error: unknown): string {

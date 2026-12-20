@@ -1,9 +1,13 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { extractEntries, parseTar } from "../../artifact/tar.ts";
 import { DeployRepository } from "./repo.ts";
+
+const exec = promisify(execFile);
 
 let directory: string;
 let repository: DeployRepository;
@@ -72,5 +76,59 @@ describe("DeployRepository", () => {
     await writeFile(join(repository.directory, "index.js"), "dirty\n");
 
     await expect(readCommit(sha)).resolves.toEqual({ "index.js": "committed\n" });
+  });
+
+  it("reports no history on a fresh repository", async () => {
+    await expect(repository.headCommit()).resolves.toBeNull();
+    await expect(repository.hasHistory()).resolves.toBe(false);
+    await expect(repository.commitEmpty("redeploy")).rejects.toThrow(/without deploy history/);
+  });
+
+  it("creates an empty redeploy commit with the same tree and message", async () => {
+    const first = await repository.commitWorktree(async (target) => {
+      await writeFile(join(target, "index.js"), "same\n");
+    }, "first deploy");
+
+    await expect(repository.headCommit()).resolves.toBe(first);
+    await expect(repository.hasHistory()).resolves.toBe(true);
+
+    // Even a staged worktree change must not leak into the redeploy tree.
+    await writeFile(join(repository.directory, "index.js"), "dirty\n");
+    await exec("git", ["add", "index.js"], { cwd: repository.directory });
+
+    const second = await repository.commitEmpty("hourly image refresh");
+    expect(second).not.toBe(first);
+    await expect(repository.headCommit()).resolves.toBe(second);
+    await expect(readCommit(second)).resolves.toEqual({ "index.js": "same\n" });
+
+    const { stdout } = await exec("git", ["log", "-1", "--format=%s"], {
+      cwd: repository.directory,
+    });
+    expect(stdout.trim()).toBe("hourly image refresh");
+  });
+
+  it("reads a committed file and returns null when it is absent", async () => {
+    const sha = await repository.commitWorktree(async (target) => {
+      await writeFile(join(target, "package.json"), '{"name":"demo"}\n');
+    }, "first");
+
+    await expect(repository.show(sha, "package.json")).resolves.toBe('{"name":"demo"}\n');
+    await expect(repository.show(sha, "missing.txt")).resolves.toBeNull();
+  });
+
+  it("extracts a committed tree into a destination directory", async () => {
+    const sha = await repository.commitWorktree(async (target) => {
+      await mkdir(join(target, "nested"), { recursive: true });
+      await writeFile(join(target, "index.js"), "entry\n");
+      await writeFile(join(target, "nested", "asset.txt"), "asset\n");
+    }, "first");
+
+    const destination = join(directory, "extracted");
+    await repository.extract(sha, destination);
+
+    await expect(readFile(join(destination, "index.js"), "utf8")).resolves.toBe("entry\n");
+    await expect(readFile(join(destination, "nested", "asset.txt"), "utf8")).resolves.toBe(
+      "asset\n",
+    );
   });
 });
