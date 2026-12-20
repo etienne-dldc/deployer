@@ -162,11 +162,11 @@ Redeploy shares the controller's serialized apply queue, so a redeploy and an
 apply cannot overlap, and the package itself resolves secrets, networks and
 images as usual.
 
-The forced-command script on the controller host must accept both remote forms:
-`deploy <message>` reads the package from stdin and posts it to `/api/apply`,
-while `redeploy <message>` sends no stdin and posts to `/api/redeploy`. Updating
-that host script is a cutover prerequisite and is not performed by this
-repository.
+The shipped forced-command script (`scripts/apply.mjs`) accepts both remote
+forms: `deploy <message>` reads the package from stdin and posts it to
+`/api/apply`, while `redeploy <message>` sends no stdin and posts to
+`/api/redeploy`. Bootstrap installs it at `/usr/local/bin/deployer-apply`;
+existing hosts with a custom script must add the `redeploy` branch.
 
 ## Services
 
@@ -283,20 +283,138 @@ unknown groups or names are `404`, each with `{"error":"…"}`.
 | `POST` | `/api/secrets/:group/:name/generate` | Replace a value with a fresh generated one; `400` unless declared with `generate: true`. |
 | `PUT` | `/api/secrets/:group` | Set many values atomically; body `{"values":{"NAME":"…"}}`. Every name and value is validated before anything is written. |
 
+## Bootstrap a fresh server
+
+Run on the target Linux host as root. Docker Engine must already be installed
+and running; the script exits with instructions if it is missing or stopped.
+From a checkout:
+
+```sh
+sudo ./scripts/bootstrap-server.sh --ssh-key "$(cat ~/.ssh/deployer.pub)"
+```
+
+Or without cloning, in one command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
+  | sudo bash -s -- --ssh-key "ssh-ed25519 AAAA… deployer-ci"
+```
+
+Required inputs:
+
+- root (sudo), Docker Engine installed and running, and `curl`/`tar` plus
+  `sha256sum` (or `shasum`) if Node.js must be installed;
+- an SSH public key for CI (`--ssh-key`, `--ssh-key-file`, or
+  `DEPLOYER_SSH_PUBLIC_KEY`). Without one, existing `authorized_keys` is
+  preserved; if there are none, bootstrap warns that the deploy transport is not
+  configured.
+
+Optional environment variables: `DEPLOYER_TOKEN` (set/rotate; otherwise
+generated once and kept), `DEPLOYER_USER` (default `deployer`),
+`DEPLOYER_DATA_DIR` (default `/root/deployer-data`),
+`DEPLOYER_CONTROLLER_IMAGE` (default
+`ghcr.io/etienne-dldc/deployer:latest`), `DEPLOYER_RUNNER_IMAGE` (default
+`ghcr.io/etienne-dldc/deployer-runner-base:latest`),
+`DEPLOYER_SWARM_ADVERTISE_ADDR`, `DEPLOYER_SKIP_PULL=1` (use local images), and
+`DEPLOYER_NODE_VERSION` (default `26`). When invoking through `sudo`, pass
+environment overrides explicitly (`sudo -E` or
+`sudo env DEPLOYER_TOKEN=… bash …`), since sudo resets the environment by
+default.
+
+The script is idempotent and:
+
+- verifies Docker, initializes a Swarm manager with
+  `docker swarm init --task-history-limit 1` when inactive, and leaves an active
+  manager alone;
+- creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` for infra bind mounts, and
+  `/etc/deployer`;
+- creates the deploy user with a home directory and `/bin/bash`, installs
+  `/usr/local/bin/deployer-apply.mjs` from `scripts/apply.mjs` plus the
+  `/usr/local/bin/deployer-apply` wrapper pinned to the host Node.js binary, and
+  writes a restricted `restrict,command="/usr/local/bin/deployer-apply"` entry
+  for the supplied key. Unrelated `authorized_keys` entries are preserved; an
+  existing entry for the same key is replaced with the restricted form;
+- installs Node.js 26 from nodejs.org with checksum verification when no
+  Node.js >= 20 is present, then uses that absolute binary for the forced
+  command;
+- resolves the bearer token (env override, existing
+  `/etc/deployer/token`, or a generated random value), stores it at
+  `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
+  writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller;
+- pulls the controller and runner-base images, replaces the
+  `deployer-controller` container (`--restart unless-stopped`), mounting the
+  Docker socket and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
+  `127.0.0.1:8787:8787`, and waits for `/status`.
+- on re-run, updates the apply script and controller container in place without
+  touching deploy history, secret values, or data under `$DEPLOYER_DATA_DIR`.
+
+The forced-command script reads `/etc/deployer/token`, posts `deploy` archives
+to `/api/apply?message=…` and `redeploy` to `/api/redeploy?message=…`, prints
+the run logs to stdout, and exits non-zero unless `result.status` is `success`.
+
+### First deploy, missing secrets, redeploy
+
+1. Prerequisites the script cannot automate: point DNS records at the host, open
+   SSH and HTTP/HTTPS ports for Caddy, make the GHCR images pullable (or run
+   `docker login ghcr.io` as root if private), and configure GitHub Actions
+   secrets/variables. For `infra`, these are `DEPLOY_HOST_DEV`,
+   `DEPLOYER_SSH_KEY_DEV` (private key matching the public key given to
+   bootstrap), `DEPLOY_HOST_PROD`, and `DEPLOYER_SSH_KEY_PROD`. Other deploy
+   repos may use `DEPLOY_HOST` (variable) and `DEPLOYER_SSH_KEY` (secret).
+2. Push the deploy repository. CI builds/packs and calls the CLI; the controller
+   commits the package and runs the isolated runner. A first deploy that
+   declares secrets is expected to fail with `missing required secrets`; the
+   declarations are still persisted.
+3. Inspect and set missing secrets through a loopback tunnel (the deploy SSH key
+   cannot call the API; you need your admin SSH access):
+
+   ```sh
+   ssh -N -L 8787:127.0.0.1:8787 root@<host> &
+   TOKEN="$(ssh root@<host> sudo cat /etc/deployer/token)"
+   curl -H "authorization: Bearer $TOKEN" http://127.0.0.1:8787/api/secrets
+   curl -X PUT -H "authorization: Bearer $TOKEN" \
+     -H 'content-type: application/json' \
+     -d '{"value":"…"}' \
+     http://127.0.0.1:8787/api/secrets/caddy/OVH_APPLICATION_KEY
+   ```
+
+   Repeat for each `missing` entry (or `PUT /api/secrets/<group>` to set a
+   whole group).
+4. Re-run the last stored package without rebuilding:
+
+   ```sh
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.4.0 redeploy \
+     --message "after secrets"
+   ```
+
+   Or push again / trigger the scheduled redeploy. The apply succeeds once all
+   required secrets are present.
+
 ## Docker
 
-Build the controller image and the runner image:
+The `Docker` workflow publishes both images to GHCR with the same tag
+conventions (`main`, `latest` on the default branch, and semver tags on `v*`):
+
+- controller: `ghcr.io/etienne-dldc/deployer`
+- runner base: `ghcr.io/etienne-dldc/deployer-runner-base`
+
+For local development, build the same images with dev tags:
 
 ```sh
 pnpm docker:build   # ghcr.io/etienne-dldc/deployer:dev
 pnpm base:build     # deployer-runner-base:dev (harness included)
 ```
 
+The controller can also be run manually; remember that `DEPLOYER_DATA_DIR` must
+be a host path mounted at the same absolute location and that Swarm must be
+initialized:
+
 ```sh
 DEPLOYER_DATA_DIR=/root/deployer-data docker run --rm \
   -p 127.0.0.1:8787:8787 \
   -e DEPLOYER_TOKEN=change-me \
   -e DEPLOYER_DATA_DIR=/root/deployer-data \
+  -e DEPLOYER_RUNNER_IMAGE=deployer-runner-base:dev \
   -v /root/deployer-data:/root/deployer-data \
   -v /var/run/docker.sock:/var/run/docker.sock \
   ghcr.io/etienne-dldc/deployer:dev
@@ -305,11 +423,11 @@ DEPLOYER_DATA_DIR=/root/deployer-data docker run --rm \
 `/api/apply` and `/api/redeploy` control Swarm, so they are not meant to be
 public. In CI, do not publish the port: run `ssh user@host 'deploy <message>'`
 with the package on stdin, or `ssh user@host 'redeploy <message>'` with no
-input, and use a small remote script that dispatches those forced commands to
-`POST /api/apply` and `POST /api/redeploy` on `127.0.0.1:8787`. Restrict the key
-with `command="…/apply.mjs"` and `restrict` in `authorized_keys`, so it can only
-deploy; the controller's token never leaves the host. Supporting the `redeploy`
-form in that host script is a cutover prerequisite.
+input. The shipped `scripts/apply.mjs` dispatches those forced commands to
+`POST /api/apply` and `POST /api/redeploy` on `127.0.0.1:8787`; restrict the key
+with `command="/usr/local/bin/deployer-apply"` and `restrict` in
+`authorized_keys`, so it can only deploy and the controller's token never
+leaves the host.
 
 Rebuild the runner image whenever the harness changes (`pnpm base:build`).
 

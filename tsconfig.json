@@ -21,6 +21,7 @@
     "controller/**/*.ts",
     "cli/**/*.ts",
     "scripts/**/*.ts",
+    "scripts/**/*.mts",
     "vite.config.ts"
   ]
 }

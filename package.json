@@ -60,6 +60,7 @@
     "test:docker": "DEPLOYER_TEST_DOCKER=1 vp test run integration",
     "base:build": "pnpm build:harness && docker build -f docker/runner-base/Dockerfile -t deployer-runner-base:dev .",
     "docker:build": "docker build -t ghcr.io/etienne-dldc/deployer:dev .",
+    "bootstrap:server": "bash scripts/bootstrap-server.sh",
     "deploy": "tsx cli/main.ts deploy",
     "deployer": "tsx cli/main.ts"
   },
