@@ -619,12 +619,20 @@ describe("createServiceManager", () => {
     const store = new ServiceFileStore(rootDir);
     await store.write("caddy", initial.files, initial.reload);
     const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+    const liveSpec = {
+      ...spec,
+      TaskTemplate: {
+        ...spec.TaskTemplate,
+        // Docker reports its default restart delay even without restart config.
+        RestartPolicy: { Condition: "any", Delay: 5_000_000_000, MaxAttempts: 0 },
+      },
+    };
 
     let updates = 0;
     const execCalls: { containerId: string; options: unknown }[] = [];
     const manager = createServiceManager(
       fakeDocker({
-        inspect: () => ({ Spec: spec, Version: { Index: 5 } }),
+        inspect: () => ({ Spec: liveSpec, Version: { Index: 5 } }),
         onUpdate: () => {
           updates += 1;
         },

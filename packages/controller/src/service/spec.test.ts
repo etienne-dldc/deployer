@@ -167,6 +167,32 @@ describe("toSwarm", () => {
     });
   });
 
+  it("omits Docker's default 5s restart delay when mapping to Swarm", () => {
+    const onFailure = toSwarm({
+      image: "nginx",
+      replicas: 1,
+      restart: { condition: "on-failure", delayMs: 5_000 },
+    });
+    expect(onFailure.TaskTemplate).toHaveProperty("RestartPolicy", { Condition: "on-failure" });
+
+    const defaultPolicy = toSwarm({
+      image: "nginx",
+      replicas: 1,
+      restart: { condition: "any", delayMs: 5_000, maxAttempts: 0 },
+    });
+    expect(defaultPolicy.TaskTemplate).not.toHaveProperty("RestartPolicy");
+
+    const customDelay = toSwarm({
+      image: "nginx",
+      replicas: 1,
+      restart: { condition: "on-failure", delayMs: 6_000 },
+    });
+    expect(customDelay.TaskTemplate).toHaveProperty("RestartPolicy", {
+      Condition: "on-failure",
+      Delay: 6_000_000_000,
+    });
+  });
+
   it("sorts env and labels so writes are canonical", () => {
     const spec = toSwarm({
       image: "nginx",
@@ -358,11 +384,53 @@ describe("fromSwarm", () => {
     });
   });
 
+  it("absorbs Docker's default 5s restart delay for implicit and explicit conditions", () => {
+    expect(
+      fromSwarm({
+        TaskTemplate: {
+          ContainerSpec: { Image: "nginx" },
+          RestartPolicy: { Condition: "any", Delay: 5_000_000_000, MaxAttempts: 0 },
+        },
+        Mode: { Replicated: { Replicas: 1 } },
+      }),
+    ).toEqual({ image: "nginx", replicas: 1 });
+
+    expect(
+      fromSwarm({
+        TaskTemplate: {
+          ContainerSpec: { Image: "nginx" },
+          RestartPolicy: { Condition: "on-failure", Delay: 5_000_000_000, MaxAttempts: 0 },
+        },
+        Mode: { Replicated: { Replicas: 1 } },
+      }),
+    ).toEqual({
+      image: "nginx",
+      replicas: 1,
+      restart: { condition: "on-failure" },
+    });
+  });
+
+  it("preserves non-default restart delays", () => {
+    expect(
+      fromSwarm({
+        TaskTemplate: {
+          ContainerSpec: { Image: "nginx" },
+          RestartPolicy: { Condition: "on-failure", Delay: 6_000_000_000, MaxAttempts: 0 },
+        },
+        Mode: { Replicated: { Replicas: 1 } },
+      }),
+    ).toEqual({
+      image: "nginx",
+      replicas: 1,
+      restart: { condition: "on-failure", delayMs: 6_000 },
+    });
+  });
+
   it("keeps non-default update/rollback/restart fields and drops default ones", () => {
     const live = {
       TaskTemplate: {
         ContainerSpec: { Image: "nginx" },
-        RestartPolicy: { Condition: "on-failure", Delay: 0, MaxAttempts: 0, Window: 0 },
+        RestartPolicy: { Condition: "on-failure", Delay: 5_000_000_000, MaxAttempts: 0, Window: 0 },
       },
       UpdateConfig: {
         Parallelism: 1,

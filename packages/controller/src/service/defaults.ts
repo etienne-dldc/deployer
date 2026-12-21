@@ -13,6 +13,7 @@ export const DOCKER_DEFAULT_UPDATE: Readonly<Required<UpdateConfig>> = {
 };
 
 export const DOCKER_DEFAULT_RESTART_CONDITION: RestartPolicy["condition"] = "any";
+export const DOCKER_DEFAULT_RESTART_DELAY_MS = 5_000;
 export const DOCKER_DEFAULT_STOP_GRACE_PERIOD_MS = 10_000;
 
 export function msToNs(ms: number): number {
@@ -26,9 +27,12 @@ export function nsToMs(ns: number): number {
 /**
  * Canonicalize a restart policy against Docker's defaults.
  *
- * A policy of `condition: "any"` with no other settings is what Docker reports
- * for a service without a restart policy, so it canonicalizes to `undefined`.
- * Optional zero fields are equivalent to absent fields.
+ * Docker reports a 5s delay even when no delay was configured (including for
+ * explicit non-default conditions), so that default is equivalent to absent.
+ * Optional zero fields are also equivalent to absent fields. A policy of
+ * `condition: "any"` with no remaining non-default settings is what Docker
+ * reports for a service without a restart policy, so it canonicalizes to
+ * `undefined`.
  */
 export function canonicalRestartPolicy(
   policy: RestartPolicy | undefined,
@@ -36,7 +40,7 @@ export function canonicalRestartPolicy(
   if (policy === undefined) return undefined;
 
   const condition = policy.condition;
-  const delayMs = nonzero(policy.delayMs);
+  const delayMs = restartDelay(policy.delayMs);
   const maxAttempts = nonzero(policy.maxAttempts);
   const windowMs = nonzero(policy.windowMs);
 
@@ -122,6 +126,12 @@ export function canonicalHealthCheck(hc: HealthCheck | undefined): HealthCheck |
     ...(retries === undefined ? {} : { retries }),
     ...(startPeriodMs === undefined ? {} : { startPeriodMs }),
   };
+}
+
+function restartDelay(value: number | undefined): number | undefined {
+  return value === undefined || value === 0 || value === DOCKER_DEFAULT_RESTART_DELAY_MS
+    ? undefined
+    : value;
 }
 
 function nonzero(value: number | undefined): number | undefined {

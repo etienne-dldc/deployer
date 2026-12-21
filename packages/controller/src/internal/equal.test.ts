@@ -145,7 +145,35 @@ describe("equal", () => {
         restart: { condition: "any", delayMs: 0, maxAttempts: 0, windowMs: 0 },
       }),
     ).toBe(true);
+    expect(
+      equal(minimal, {
+        ...minimal,
+        restart: { condition: "any", delayMs: 5_000, maxAttempts: 0 },
+      }),
+    ).toBe(true);
     expect(equal(minimal, { ...minimal, stopGracePeriodMs: 10_000 })).toBe(true);
+
+    expect(
+      equal(
+        { ...minimal, restart: { condition: "on-failure" } },
+        { ...minimal, restart: { condition: "on-failure", delayMs: 5_000 } },
+      ),
+    ).toBe(true);
+    expect(
+      equal(
+        { ...minimal, restart: { condition: "on-failure" } },
+        { ...minimal, restart: { condition: "on-failure", delayMs: 6_000 } },
+      ),
+    ).toBe(false);
+    expect(
+      equal(minimal, { ...minimal, restart: { condition: "on-failure", delayMs: 6_000 } }),
+    ).toBe(false);
+    expect(
+      equal(
+        { ...minimal, restart: { condition: "on-failure", delayMs: 6_000 } },
+        { ...minimal, restart: { condition: "on-failure", delayMs: 6_000 } },
+      ),
+    ).toBe(true);
 
     expect(
       equal(
@@ -189,7 +217,8 @@ describe("equal", () => {
     const raw = toSwarm(desired, { filesDirectory: "/srv/root/services/caddy/files" });
     raw.TaskTemplate = {
       ...raw.TaskTemplate,
-      RestartPolicy: { Condition: "any" },
+      // Docker fills its default restart delay even without a restart policy.
+      RestartPolicy: { Condition: "any", Delay: 5_000_000_000, MaxAttempts: 0 },
     } as typeof raw.TaskTemplate;
     raw.UpdateConfig = {
       Parallelism: 1,

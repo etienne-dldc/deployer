@@ -103,7 +103,8 @@ export function toSwarm(config: ServiceConfig, options: SwarmSpecOptions = {}): 
     taskTemplate.Networks = config.networks.map(toNetworkAttachment);
   }
   if (config.restart !== undefined) {
-    taskTemplate.RestartPolicy = toRestartPolicy(config.restart);
+    const restart = canonicalRestartPolicy(config.restart);
+    if (restart !== undefined) taskTemplate.RestartPolicy = toRestartPolicy(restart);
   }
 
   const spec: ServiceSpec = {
