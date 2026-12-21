@@ -178,6 +178,60 @@ export interface RegistryCredentials {
   identityToken?: string;
 }
 
+export interface BackupMetadataEntry {
+  name: string;
+  value: string;
+}
+
+/**
+ * Metadata recorded about a backup or restore owned by the deploy package.
+ *
+ * The controller never performs backups or restores: it only persists this
+ * metadata so later runs and operators know when the last one happened and
+ * what it covered.
+ */
+export interface BackupSnapshotInput {
+  /** ISO-8601 timestamp; defaults to the controller's current time. */
+  at?: string;
+  /** Short human-readable label or location of the backup artifact. */
+  label?: string;
+  /** Opaque identifier or path for the backup artifact. */
+  reference?: string;
+  /** Extra key/value details about what the snapshot covered. */
+  metadata?: BackupMetadataEntry[];
+}
+
+export interface BackupSnapshot {
+  at: string;
+  label?: string;
+  reference?: string;
+  metadata: BackupMetadataEntry[];
+  /** Run that recorded this snapshot when it came from a deploy run. */
+  recordedByRunId?: string;
+}
+
+export interface ServiceBackupState {
+  service: string;
+  lastBackup: BackupSnapshot | null;
+  lastRestore: BackupSnapshot | null;
+}
+
+export interface NextRunInput {
+  /** ISO-8601 timestamp when the next run should start. */
+  at: string;
+  /** Optional reason or description for the next run. */
+  reason?: string;
+}
+
+export interface ScheduledRun {
+  at: string;
+  reason?: string;
+  /** Run that declared this schedule. */
+  declaredByRunId?: string;
+  /** When the schedule was declared. */
+  declaredAt?: string;
+}
+
 /**
  * The ts-api schema. The same `Graph` is the server's resolver contract and the
  * client's type source. Keep this file self-contained and declarations-only:
@@ -211,5 +265,23 @@ export interface Graph {
   registry: {
     /** Register in-memory credentials for a private registry. */
     login: (serverAddress: string, credentials: RegistryCredentials) => null;
+  };
+  backup: {
+    /** Persisted per-service backup/restore state, sorted by service name. */
+    list: () => ServiceBackupState[];
+    /** One service's backup/restore state, or null when nothing is recorded. */
+    get: (service: string) => ServiceBackupState | null;
+    /** Record a completed backup for a service. */
+    recordBackup: (service: string, snapshot: BackupSnapshotInput) => ServiceBackupState;
+    /** Record a completed restore for a service. */
+    recordRestore: (service: string, snapshot: BackupSnapshotInput) => ServiceBackupState;
+  };
+  schedule: {
+    /** The currently persisted next scheduled run, if any. */
+    current: () => ScheduledRun | null;
+    /** Declare the next scheduled run for the current run; committed on success. */
+    setNextRun: (input: NextRunInput) => null;
+    /** Clear the next scheduled run for the current run; committed on success. */
+    clearNextRun: () => null;
   };
 }

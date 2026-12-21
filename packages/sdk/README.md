@@ -13,7 +13,12 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 }
 ```
 
-`DeployContext` also exposes `secrets`, `image`, and `registry.login(...)` for
-private-registry credentials. See the
+`DeployContext` also exposes `secrets`, `image`, `registry.login(...)` for
+private-registry credentials, `backup` for controller-recorded service
+backup/restore metadata (`list`, `get`, `recordBackup`, `recordRestore`), and
+`schedule` for declaring the next scheduled run (`current`, `setNextRun`,
+`clearNextRun`). The controller persists backup metadata immediately and
+commits a run's schedule declaration only when the run succeeds; it does not
+perform backups/restores or trigger scheduled runs itself. See the
 [repository README](https://github.com/etienne-dldc/deployer#readme) for the
 deploy package contract and the full `DeployContext` API.

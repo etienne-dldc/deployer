@@ -29,6 +29,12 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.secrets.setGroup).toBeDefined();
     expect(graph.PublicGraph.secrets.backup).toBeDefined();
     expect(graph.PublicGraph.secrets.restore).toBeDefined();
+    expect(graph.PublicGraph.backups.list).toBeDefined();
+    expect(graph.PublicGraph.backups.get).toBeDefined();
+    expect(graph.PublicGraph.backups.recordBackup).toBeDefined();
+    expect(graph.PublicGraph.backups.recordRestore).toBeDefined();
+    expect(graph.PublicGraph.schedule.get).toBeDefined();
+    expect(graph.PublicGraph.schedule.clear).toBeDefined();
 
     const kindOf = (path: string[]) =>
       webKindFromStructure(getEndpointResponseStructure(graph, ["PublicGraph", ...path]));
@@ -44,6 +50,12 @@ describe("PublicGraph", () => {
     expect(kindOf(["secrets", "setGroup"])).toBe("mutation");
     expect(kindOf(["secrets", "backup"])).toBe("query");
     expect(kindOf(["secrets", "restore"])).toBe("mutation");
+    expect(kindOf(["backups", "list"])).toBe("query");
+    expect(kindOf(["backups", "get"])).toBe("query");
+    expect(kindOf(["backups", "recordBackup"])).toBe("mutation");
+    expect(kindOf(["backups", "recordRestore"])).toBe("mutation");
+    expect(kindOf(["schedule", "get"])).toBe("query");
+    expect(kindOf(["schedule", "clear"])).toBe("mutation");
 
     const api = extractApi(graph, ["PublicGraph"]);
     expect(api.entries.map((entry) => entry.name)).toEqual(["PublicGraph"]);
@@ -74,6 +86,21 @@ describe("PublicGraph", () => {
         "backup",
         "restore",
       ]);
+    }
+    const backups = api.entries[0]?.children.find((child) => child.name === "backups");
+    expect(backups?.kind).toBe("namespace");
+    if (backups?.kind === "namespace") {
+      expect(backups.children.map((child) => child.name)).toEqual([
+        "list",
+        "get",
+        "recordBackup",
+        "recordRestore",
+      ]);
+    }
+    const schedule = api.entries[0]?.children.find((child) => child.name === "schedule");
+    expect(schedule?.kind).toBe("namespace");
+    if (schedule?.kind === "namespace") {
+      expect(schedule.children.map((child) => child.name)).toEqual(["get", "clear"]);
     }
   });
 });

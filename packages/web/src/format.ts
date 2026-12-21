@@ -2,6 +2,7 @@ import type {
   PublicDeployResult,
   PublicDeployRunKind,
   PublicDeployRunStatus,
+  PublicScheduledRun,
   PublicSecretGroup,
   PublicSecretStatus,
   PublicSecretVariable,
@@ -57,6 +58,18 @@ export function formatRunTimestamp(value: string | null): string {
     dateStyle: "medium",
     timeStyle: "medium",
   }).format(date);
+}
+
+export function summarizeNextRun(nextRun: PublicScheduledRun): string {
+  const parts: string[] = [];
+  if (nextRun.reason !== undefined) parts.push(nextRun.reason);
+  if (nextRun.declaredByRunId !== undefined) {
+    parts.push(`declared by run ${nextRun.declaredByRunId.slice(0, 8)}`);
+  }
+  if (nextRun.declaredAt !== undefined) {
+    parts.push(`declared ${formatRunTimestamp(nextRun.declaredAt)}`);
+  }
+  return parts.join(" · ");
 }
 
 export function secretStatusLabel(status: PublicSecretStatus): string {

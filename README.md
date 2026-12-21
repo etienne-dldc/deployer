@@ -58,9 +58,10 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 ```
 
 `DeployContext` is the artifact's whole runtime: service calls, waits, logs,
-secrets, image resolution and private-registry login, `equal`, the run
-identity, `packageDir`, and asset access (`readAsset`, `readTextAsset`,
-`listAssets`, resolved against the package root so bundling never moves them).
+secrets, image resolution and private-registry login, backup/restore metadata
+(`backup`), the next scheduled run (`schedule`), `equal`, the run identity,
+`packageDir`, and asset access (`readAsset`, `readTextAsset`, `listAssets`,
+resolved against the package root so bundling never moves them).
 
 Rules enforced by both the CLI and the controller:
 
@@ -95,10 +96,10 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services` and all `/api/secrets` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets`, `/api/backups` and `/api/schedule` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files) and `services.json` (to-delete set) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata) and `schedule.json` (next scheduled run) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update (runtime `ctx.registry.login` credentials overlay it); a missing or invalid file means no file auth |
@@ -126,12 +127,23 @@ services, secrets, and deploy history views when it finishes; a `status:
 "failed"` result is shown as an error.
 
 The **Deploys** page lists persisted apply and redeploy runs newest first with
-status, kind, short commit, and start/finish times. Selecting a run opens its
-full log in a scrollable viewer; while any run is active, the list and selected
-detail poll every few seconds so status and logs update live, then stop polling
-once idle. The page includes loading, empty, error, and retry states. Deploy
-logs are stored under `DEPLOYER_DATA_DIR/runs` and may contain sensitive
-deployment output, so treat access to the page and API accordingly.
+status, kind, short commit, start/finish times, and any declared next run.
+Selecting a run opens its full log in a scrollable viewer; while any run is
+active, the list and selected detail poll every few seconds so status and logs
+update live, then stop polling once idle. A **Next scheduled run** card shows the
+persisted `schedule.json` value with a confirm-guarded **Clear scheduled run**
+action (the controller does not trigger it automatically yet). The page includes
+loading, empty, error, and retry states. Deploy logs are stored under
+`DEPLOYER_DATA_DIR/runs` and may contain sensitive deployment output, so treat
+access to the page and API accordingly.
+
+The **Backups** page lists controller-recorded per-service backup/restore
+metadata (last timestamp, label, reference, metadata entries, and recording run)
+from `DEPLOYER_DATA_DIR/backups.json`. Its **Record backup** / **Record restore**
+dialogs let an operator assert completed, already-verified work; the controller
+never performs backups or restores itself. Packages and operators can also
+record completed work through `ctx.backup`, the REST endpoints or
+`deployer-state`.
 
 ```sh
 # terminal 1: controller on http://127.0.0.1:8787
@@ -168,8 +180,9 @@ server {
   index index.html;
 
   # Terminate TLS and add your authenticating proxy / forward-auth here.
-  # This route can remove services, read deploy logs, and read or change
-  # secrets, including plaintext backups.
+  # This route can remove services, read deploy logs, read or change secrets
+  # (including plaintext backups), record backup metadata, and clear the
+  # next scheduled run.
   location /api/graph/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_set_header Host $host;
@@ -211,8 +224,9 @@ curl -fsS -X POST http://127.0.0.1:8787/api/graph/PublicGraph.redeploy.last \
 
 The response is the raw JSON result (`secrets.backup` returns the canonical
 pretty-printed backup text as a JSON string). Validation/client errors and
-malformed args/JSON (including a redeploy with no deploy history or an invalid
-run id) are `400 {"error":"…"}`, unknown services/secrets/runs are
+malformed args/JSON (including a redeploy with no deploy history, an invalid
+run id, invalid backup metadata or an invalid schedule) are
+`400 {"error":"…"}`, unknown services/secrets/runs/backup state are
 `404 {"error":"…"}`, and unexpected failures are
 `500 {"error":"internal server error"}`. Responses keep
 `cache-control: no-store`.
@@ -221,7 +235,7 @@ run id) are `400 {"error":"…"}`, unknown services/secrets/runs are
 | --- | --- |
 | `services.list` | Sorted `{ name, image, replicas, toDelete }[]`, same as `GET /api/services`. |
 | `services.remove(name)` | Explicit removal and obsolete-mark cleanup, same as `DELETE /api/services/:name`. |
-| `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt }[]` summaries, newest first. Active runs report `status: "running"` and `finishedAt: null`. |
+| `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt, nextRun }[]` summaries, newest first. Active runs report `status: "running"`, `finishedAt: null` and `nextRun: null`; `nextRun` is the schedule declared by that run on success, or `null`. |
 | `deploys.get(runId)` | One run's summary plus its complete `logs` text. Unknown run ids return `404`; malformed run ids return `400`. |
 | `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
@@ -229,6 +243,11 @@ run id) are `400 {"error":"…"}`, unknown services/secrets/runs are
 | `secrets.setGroup(group, [{ name, value }])` | Atomic multi-value write (an array because ts-api has no index-signature mapping). |
 | `secrets.backup` | Canonical pretty-printed plaintext JSON backup text. |
 | `secrets.restore(jsonText)` | Validate and merge backup text; returns `{ restored, view }`. |
+| `backups.list()` | Sorted persisted per-service backup/restore metadata, same as `GET /api/backups`. |
+| `backups.get(service)` | One service's `{ service, lastBackup, lastRestore }`; unknown services return `404`. |
+| `backups.recordBackup(service, snapshot)` / `recordRestore` | Record completed user-owned backup/restore metadata, same as the REST `PUT` routes. |
+| `schedule.get()` | The persisted `{ nextRun }` (or `{ nextRun: null }`); the controller does not trigger it yet. |
+| `schedule.clear()` | Clear the persisted next scheduled run and return `{ nextRun: null }`. |
 
 **Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
 controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
@@ -237,8 +256,9 @@ behind an authenticating reverse proxy. Do not expose it directly to the
 internet: it can trigger a redeploy of the last stored package (which may roll
 or update live services), delete services, read persisted deploy logs (which
 may contain deployment output or sensitive information and are stored under
-`DEPLOYER_DATA_DIR/runs`), and view/change secrets, and `secrets.backup`
-returns plaintext secret values. The mutation-only `POST`/`405` transport rules
+`DEPLOYER_DATA_DIR/runs`), view/change secrets, `secrets.backup` returns
+plaintext secret values, and it can record backup metadata or clear the next
+scheduled run. The mutation-only `POST`/`405` transport rules
 prevent GET requests from changing state, but they are not authentication. The
 existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
 and are unchanged. Keep the controller on loopback/host-only access and let the
@@ -321,13 +341,15 @@ under `$DEPLOYER_DATA_DIR/runs/<runId>/` (`0700` directory, `0600` files):
 
 ```
 runs/<runId>/
-  meta.json   { runId, kind, status, commit, startedAt, finishedAt }
+  meta.json   { runId, kind, status, commit, startedAt, finishedAt, nextRun }
   logs.txt    append-only complete run log
 ```
 
 `kind` is `apply` or `redeploy`; `status` is `running`, `success`, or `failed`;
 `startedAt`/`finishedAt` are ISO timestamps and `finishedAt` is `null` while
-running. Log chunks are appended in the exact order returned to the caller, and
+running. `nextRun` is the next scheduled run declared by that run and committed
+with its success, or `null`; older `meta.json` files without `nextRun` load as
+`null`. Log chunks are appended in the exact order returned to the caller, and
 the log is flushed to disk before `meta.json` is atomically replaced with the
 final status. Run ids must be canonical UUIDs, which prevents path traversal;
 unknown ids raise a typed not-found error. Invalid packages rejected before a
@@ -452,6 +474,100 @@ All services endpoints require `authorization: Bearer $DEPLOYER_TOKEN`
 
 A package mistake can mark a service for deletion, but only the explicit
 `DELETE` removes it.
+
+### Backup and restore metadata
+
+Backing up and restoring service data remains user-owned: the controller never
+runs `pg_dump`, snapshots volumes or restores data. It only persists durable
+metadata about the last completed backup and restore per service so later runs,
+operators and the web UI can see when it happened and what it covered. Deploy
+packages call `ctx.backup.recordBackup(service, snapshot)` /
+`ctx.backup.recordRestore(service, snapshot)` and can read state with
+`ctx.backup.get(service)` / `ctx.backup.list()`; the same operations are
+available over HTTP and the host state CLI. A snapshot input accepts:
+
+- `at` — optional ISO-8601 timestamp; defaults to the controller's current time
+  and is canonicalized to UTC;
+- `label` — optional short label/location (up to 500 chars);
+- `reference` — optional opaque artifact id/path (up to 500 chars);
+- `metadata` — optional array of `{ name, value }` string entries (up to 50
+  unique names, 128-char names, 4096-char values, sorted by name).
+
+Service names must be Docker service names; unknown fields, invalid timestamps
+and control characters are rejected with `400`. Metadata recorded through a
+deploy run also gets `recordedByRunId`. **Do not put secret values in labels,
+references or metadata**; they are stored in plaintext under `backups.json` and
+shown in the UI and CLI. Recorded backup/restore calls persist immediately (even
+if the surrounding run later fails) because they report an external side effect
+that already happened. State lives in `$DEPLOYER_DATA_DIR/backups.json`
+(versioned `{ "version": 1, "services": { "<name>": { "lastBackup": ..., "lastRestore": ... } } }`,
+atomic temp-file + rename, mode `0600`); a new backup preserves `lastRestore`
+and vice versa.
+
+All backup endpoints require `authorization: Bearer $DEPLOYER_TOKEN`:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/backups` | `{ backups: ServiceBackupState[] }` sorted by service name. |
+| `GET` | `/api/backups/:service` | One service's `{ service, lastBackup, lastRestore }`; `404` when nothing is recorded. |
+| `PUT` | `/api/backups/:service/backup` | Record a completed backup; body is a snapshot input (may be `{}`). |
+| `PUT` | `/api/backups/:service/restore` | Record a completed restore; body is a snapshot input (may be `{}`). |
+
+The `PublicGraph` equivalents are `backups.list`, `backups.get`,
+`backups.recordBackup` and `backups.recordRestore`; the web app shows them on
+its **Backups** page.
+
+### Next scheduled run
+
+A run can declare the next scheduled run when it finishes via
+`ctx.schedule.setNextRun({ at, reason? })` (or clear it with
+`ctx.schedule.clearNextRun()`) and read the persisted value with
+`ctx.schedule.current()`. `at` must be a valid ISO-8601 timestamp and `reason`
+is an optional short description (up to 500 chars). Declarations are staged
+under the current run id and committed to `$DEPLOYER_DATA_DIR/schedule.json`
+(versioned `{ "version": 1, "nextRun": ... }`, atomic temp-file + rename, mode
+`0600`) only when the run succeeds; a failed or timed-out run discards its
+staged change, and a successful run that never calls either method leaves the
+previous schedule untouched. The committed value includes `declaredByRunId`
+and `declaredAt` and is also stored on that run's `meta.json` as `nextRun`
+(and in `deploys.list`/`deploys.get`). Only one next run is persisted; a later
+successful declaration replaces it.
+
+**Limit:** the controller persists and exposes the next scheduled run but does
+**not** run a scheduler daemon or trigger anything at `at`. An external cron,
+CI job or operator must read the value and trigger a redeploy/deploy.
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `GET` | `/api/schedule` | `{ nextRun }`, where `nextRun` is `null` or `{ at, reason?, declaredByRunId?, declaredAt? }`. |
+| `DELETE` | `/api/schedule` | Clear the persisted next run; returns `{ nextRun: null }`. |
+
+Both require `authorization: Bearer $DEPLOYER_TOKEN`. The `PublicGraph`
+equivalents are `schedule.get` and `schedule.clear`. The **Deploys** page in the
+web app shows the current next run (with a confirm-guarded **Clear scheduled
+run** action) and each run's declared `nextRun`.
+
+### Host state CLI
+
+Bootstrap installs `deployer-state` (`/usr/local/bin/deployer-state` plus
+`/usr/local/bin/deployer-state.mjs`) on the host alongside `deployer-secrets`.
+It reads `/etc/deployer/token` and talks to `http://127.0.0.1:8787` by default:
+
+```sh
+ssh root@<host> deployer-state backups list
+ssh root@<host> deployer-state backups show postgres --json
+ssh root@<host> deployer-state backups record-backup postgres \
+  --label nightly --reference s3://backups/postgres.dump --meta tool=pg_dump
+ssh root@<host> deployer-state backups record-restore postgres --reference s3://backups/postgres.dump
+ssh root@<host> deployer-state schedule show
+ssh root@<host> deployer-state schedule clear
+```
+
+`record-backup`/`record-restore` accept `--at`, `--label`, `--reference` and
+repeatable `--meta name=value`; they send JSON to the authenticated REST
+endpoints. `DEPLOYER_URL` and `DEPLOYER_TOKEN_FILE` override the controller URL
+and token path. The CLI only records metadata; it does not perform backups or
+restores.
 
 ### Networks and images
 
@@ -651,9 +767,10 @@ generated once and kept), `DEPLOYER_USER` (default `deployer`),
 `ghcr.io/etienne-dldc/deployer:latest`), `DEPLOYER_RUNNER_IMAGE` (default
 `ghcr.io/etienne-dldc/deployer-runner-base:latest`),
 `DEPLOYER_SWARM_ADVERTISE_ADDR`, `DEPLOYER_SKIP_PULL=1` (use local images),
-`DEPLOYER_NODE_VERSION` (default `26`), `DEPLOYER_APPLY_SCRIPT_URL`, and
-`DEPLOYER_SECRETS_SCRIPT_URL` (script download URLs for the curl form; default
-raw GitHub URLs for this repository's `main` branch). When invoking through
+`DEPLOYER_NODE_VERSION` (default `26`), `DEPLOYER_APPLY_SCRIPT_URL`,
+`DEPLOYER_SECRETS_SCRIPT_URL`, and `DEPLOYER_STATE_SCRIPT_URL` (script download
+URLs for the curl form; default raw GitHub URLs for this repository's `main`
+branch). When invoking through
 `sudo`, pass environment overrides explicitly (`sudo -E` or
 `sudo env DEPLOYER_TOKEN=… bash …`), since sudo resets the environment by
 default.
@@ -679,9 +796,12 @@ The script is idempotent and:
 - installs `/usr/local/bin/deployer-secrets.mjs` from `scripts/secrets-cli.mjs`
   plus the `/usr/local/bin/deployer-secrets` wrapper pinned to the same host
   Node.js binary for host-side secret management;
+- installs `/usr/local/bin/deployer-state.mjs` from `scripts/state-cli.mjs`
+  plus the `/usr/local/bin/deployer-state` wrapper pinned to the same host
+  Node.js binary for host-side backup metadata and schedule inspection;
 - installs Node.js 26 from nodejs.org with checksum verification when no
   Node.js >= 20 is present, then uses that absolute binary for the forced
-  command and secrets CLI;
+  command and host CLIs;
 - resolves the bearer token (env override, existing
   `/etc/deployer/token`, or a generated random value), stores it at
   `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
@@ -692,16 +812,18 @@ The script is idempotent and:
   read-only, and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
   `127.0.0.1:8787:8787` (the controller stays loopback-only and is never
   published publicly), and waits for `/status`.
-- on re-run, updates the apply script, secrets CLI and controller container in
-  place without touching deploy history, secret values, or data under
-  `$DEPLOYER_DATA_DIR`.
+- on re-run, updates the apply script, secrets/state CLIs and controller
+  container in place without touching deploy history, secret values, backup
+  metadata, schedule or other data under `$DEPLOYER_DATA_DIR`.
 
 The forced-command script reads `/etc/deployer/token`, posts `deploy` archives
 to `/api/apply?message=…` and `redeploy` to `/api/redeploy?message=…`, prints
 the run logs to stdout, and exits non-zero unless `result.status` is `success`.
 The installed `deployer-secrets` CLI reads `/etc/deployer/token`, calls the
 `/api/secrets*` endpoints on `127.0.0.1:8787`, and is intended to be run on the
-host via SSH (see [Host secrets CLI](#host-secrets-cli)).
+host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
+`deployer-state` CLI does the same for `/api/backups*` and `/api/schedule` (see
+[Host state CLI](#host-state-cli)).
 
 ### First deploy, missing secrets, redeploy
 

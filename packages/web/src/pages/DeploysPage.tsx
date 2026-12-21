@@ -10,21 +10,55 @@ import {
   Spinner,
   Text,
 } from "@astryxdesign/core";
-import { useQuery } from "@tanstack/react-query";
-import { deployRunQueryOptions, deploysListQueryOptions, describeError } from "../api.ts";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  deployRunQueryOptions,
+  deploysListQueryOptions,
+  describeError,
+  executeMutation,
+  publicGraph,
+  queryKeys,
+  scheduleQueryOptions,
+} from "../api.ts";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { DeployRunStatusBadge } from "../components/DeployRunStatusBadge.tsx";
-import { deployRunKindLabel, formatRunTimestamp, pluralize, shortCommit } from "../format.ts";
+import { LiveFeedback } from "../components/Feedback.tsx";
+import {
+  deployRunKindLabel,
+  formatRunTimestamp,
+  pluralize,
+  shortCommit,
+  summarizeNextRun,
+} from "../format.ts";
 import { styles } from "../ui.ts";
 
 const POLL_INTERVAL_MS = 2_000;
 
 export function DeploysPage() {
+  const queryClient = useQueryClient();
   const [selectedRunIdState, setSelectedRunIdState] = useState<string | null>(null);
+  const [isClearScheduleOpen, setIsClearScheduleOpen] = useState(false);
+  const [clearScheduleError, setClearScheduleError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const deploysQuery = useQuery({
     ...deploysListQueryOptions,
     refetchInterval: (query) =>
       query.state.data?.some((run) => run.status === "running") ? POLL_INTERVAL_MS : false,
+  });
+  const scheduleQuery = useQuery(scheduleQueryOptions);
+  const nextRun = scheduleQuery.data?.nextRun ?? null;
+  const clearScheduleMutation = useMutation({
+    mutationFn: () => executeMutation(publicGraph.schedule.clear()),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.schedule });
+      setIsClearScheduleOpen(false);
+      setClearScheduleError(null);
+      setFeedback("Cleared the next scheduled run.");
+    },
+    onError: (error) => {
+      setClearScheduleError(describeError(error));
+    },
   });
   const runs = deploysQuery.data ?? [];
   const hasRunning = runs.some((run) => run.status === "running");
@@ -48,6 +82,7 @@ export function DeploysPage() {
 
   function refresh() {
     void deploysQuery.refetch();
+    void scheduleQuery.refetch();
     if (selectedRunId !== null) {
       void detailQuery.refetch();
     }
@@ -70,6 +105,59 @@ export function DeploysPage() {
           onClick={refresh}
         />
       </div>
+
+      <LiveFeedback message={feedback} />
+
+      {scheduleQuery.isError ? (
+        <Banner
+          status="error"
+          role="alert"
+          title="Could not load the next scheduled run"
+          description={describeError(scheduleQuery.error)}
+          endContent={
+            <Button label="Retry" variant="ghost" onClick={() => void scheduleQuery.refetch()} />
+          }
+        />
+      ) : null}
+
+      <Card>
+        <div {...stylex.props(styles.groupHeader)}>
+          <div {...stylex.props(styles.pageHeadingGroup)}>
+            <Heading level={2}>Next scheduled run</Heading>
+            <Text as="p" color="secondary">
+              Declared by a run when it finishes. The controller persists this value but does not
+              trigger a run automatically yet.
+            </Text>
+          </div>
+          {nextRun === null ? null : (
+            <Button
+              label="Clear scheduled run"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setClearScheduleError(null);
+                setIsClearScheduleOpen(true);
+              }}
+            />
+          )}
+        </div>
+        {scheduleQuery.isPending ? (
+          <Text type="supporting" color="secondary">
+            Loading schedule…
+          </Text>
+        ) : nextRun === null ? (
+          <Text as="p" color="secondary">
+            No next scheduled run is declared.
+          </Text>
+        ) : (
+          <div {...stylex.props(styles.snapshotCell)}>
+            <time dateTime={nextRun.at}>{formatRunTimestamp(nextRun.at)}</time>
+            <Text type="supporting" color="secondary">
+              {summarizeNextRun(nextRun)}
+            </Text>
+          </div>
+        )}
+      </Card>
 
       {deploysQuery.isError ? (
         <Banner
@@ -117,6 +205,7 @@ export function DeploysPage() {
                   <th scope="col">Commit</th>
                   <th scope="col">Started</th>
                   <th scope="col">Finished</th>
+                  <th scope="col">Next run</th>
                   <th scope="col">Logs</th>
                 </tr>
               </thead>
@@ -150,6 +239,15 @@ export function DeploysPage() {
                         ) : (
                           <time dateTime={run.finishedAt}>
                             {formatRunTimestamp(run.finishedAt)}
+                          </time>
+                        )}
+                      </td>
+                      <td data-label="Next run">
+                        {run.nextRun === null ? (
+                          <span>—</span>
+                        ) : (
+                          <time dateTime={run.nextRun.at}>
+                            {formatRunTimestamp(run.nextRun.at)}
                           </time>
                         )}
                       </td>
@@ -226,6 +324,21 @@ export function DeploysPage() {
                         )}
                       </dd>
                     </div>
+                    <div {...stylex.props(styles.deployMetaItem)}>
+                      <dt {...stylex.props(styles.summaryLabel)}>Next run</dt>
+                      <dd {...stylex.props(styles.deployMetaValue)}>
+                        {detailSummary.nextRun === null ? (
+                          "—"
+                        ) : (
+                          <>
+                            <time dateTime={detailSummary.nextRun.at}>
+                              {formatRunTimestamp(detailSummary.nextRun.at)}
+                            </time>
+                            <span>{summarizeNextRun(detailSummary.nextRun)}</span>
+                          </>
+                        )}
+                      </dd>
+                    </div>
                   </dl>
 
                   {detailQuery.isError ? (
@@ -278,6 +391,29 @@ export function DeploysPage() {
           )}
         </>
       )}
+
+      {isClearScheduleOpen ? (
+        <ConfirmDialog
+          title="Clear the next scheduled run?"
+          description={
+            <span>
+              Remove the persisted next scheduled run? The controller does not trigger scheduled
+              runs automatically, and package runs can declare a new one on their next completion.
+            </span>
+          }
+          confirmLabel="Clear scheduled run"
+          pendingLabel="Clearing…"
+          isPending={clearScheduleMutation.isPending}
+          error={clearScheduleError}
+          onConfirm={() => clearScheduleMutation.mutate()}
+          onClose={() => {
+            if (!clearScheduleMutation.isPending) {
+              setIsClearScheduleOpen(false);
+              setClearScheduleError(null);
+            }
+          }}
+        />
+      ) : null}
     </>
   );
 }

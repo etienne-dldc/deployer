@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { isAuthorized } from "./auth.ts";
+import { BackupNotFoundError, BackupStore, BackupValidationError } from "./backup/store.ts";
 import type { Config } from "./config.ts";
 import {
   NoDeployHistoryError,
@@ -24,6 +25,7 @@ import {
   ServiceNotFoundError,
   type ServicesApi,
 } from "./public-graph.ts";
+import { ScheduleStore, ScheduleValidationError } from "./schedule/store.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
 import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
 import { SecretsStore } from "./secrets/store.ts";
@@ -46,6 +48,8 @@ export function createApp(
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
   redeploy?: RedeployHandler,
   publicGraphEngine?: TEngine,
+  backups: BackupStore = new BackupStore(config.rootDir),
+  schedule: ScheduleStore = new ScheduleStore(config.rootDir),
 ): Hono {
   const app = new Hono();
 
@@ -80,6 +84,8 @@ export function createApp(
         obsolete,
         () => requireRedeploy()({}),
         new DeployRunStore(config.rootDir),
+        backups,
+        schedule,
       ).engine;
     }
     return publicEngine;
@@ -238,11 +244,62 @@ export function createApp(
     return context.json(await secrets.setGroup(group, values));
   });
 
+  app.get("/api/backups", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json({ backups: await backups.list() });
+  });
+
+  app.get("/api/backups/:service", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const service = context.req.param("service");
+    const state = await backups.get(service);
+    if (state === null) {
+      throw new BackupNotFoundError(service);
+    }
+    return context.json(state);
+  });
+
+  app.put("/api/backups/:service/backup", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const body = await readJsonBody(context);
+    return context.json(await backups.recordBackup(context.req.param("service"), body));
+  });
+
+  app.put("/api/backups/:service/restore", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    const body = await readJsonBody(context);
+    return context.json(await backups.recordRestore(context.req.param("service"), body));
+  });
+
+  app.get("/api/schedule", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json({ nextRun: await schedule.current() });
+  });
+
+  app.delete("/api/schedule", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json({ nextRun: await schedule.clear() });
+  });
+
   app.notFound((context) => context.json({ error: "not found" }, 404));
 
   app.onError((error, context) => {
     if (
       error instanceof SecretValidationError ||
+      error instanceof BackupValidationError ||
+      error instanceof ScheduleValidationError ||
       error instanceof NoDeployHistoryError ||
       error instanceof InvalidDeployRunIdError
     ) {
@@ -251,7 +308,8 @@ export function createApp(
     if (
       error instanceof SecretNotFoundError ||
       error instanceof ServiceNotFoundError ||
-      error instanceof DeployRunNotFoundError
+      error instanceof DeployRunNotFoundError ||
+      error instanceof BackupNotFoundError
     ) {
       return context.json({ error: error.message }, 404);
     }
@@ -270,11 +328,23 @@ export function createServer(
   obsolete: ObsoleteStore = new ObsoleteStore(config.rootDir),
   redeploy?: RedeployHandler,
   publicGraphEngine?: TEngine,
+  backups: BackupStore = new BackupStore(config.rootDir),
+  schedule: ScheduleStore = new ScheduleStore(config.rootDir),
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
   return createAdaptorServer({
-    fetch: createApp(config, apply, secrets, services, obsolete, redeploy, publicGraphEngine).fetch,
+    fetch: createApp(
+      config,
+      apply,
+      secrets,
+      services,
+      obsolete,
+      redeploy,
+      publicGraphEngine,
+      backups,
+      schedule,
+    ).fetch,
   }) as Server;
 }
 
@@ -354,6 +424,8 @@ async function handleGraphRequest(engine: TEngine, request: Request): Promise<Re
 function mapGraphFailure(error: unknown): GraphFailure {
   if (
     error instanceof SecretValidationError ||
+    error instanceof BackupValidationError ||
+    error instanceof ScheduleValidationError ||
     error instanceof NoDeployHistoryError ||
     error instanceof InvalidDeployRunIdError ||
     GraphClientErreur.has(error)
@@ -363,7 +435,8 @@ function mapGraphFailure(error: unknown): GraphFailure {
   if (
     error instanceof SecretNotFoundError ||
     error instanceof ServiceNotFoundError ||
-    error instanceof DeployRunNotFoundError
+    error instanceof DeployRunNotFoundError ||
+    error instanceof BackupNotFoundError
   ) {
     return { status: 404, message: errorMessage(error) };
   }

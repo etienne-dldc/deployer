@@ -18,9 +18,10 @@ describe("bootstrap-server.sh", () => {
     expect(output).toContain("Usage: bootstrap-server.sh");
     expect(output).toContain("DEPLOYER_SSH_PUBLIC_KEY");
     expect(output).toContain("DEPLOYER_SECRETS_SCRIPT_URL");
+    expect(output).toContain("DEPLOYER_STATE_SCRIPT_URL");
   });
 
-  it("installs the forced-command transport and host secrets CLI", async () => {
+  it("installs the forced-command transport and host secrets/state CLIs", async () => {
     const script = await readFile(scriptPath, "utf8");
     expect(script).toContain("apply.mjs");
     expect(script).toContain("/usr/local/bin/deployer-apply.mjs");
@@ -30,6 +31,11 @@ describe("bootstrap-server.sh", () => {
     expect(script).toContain("/usr/local/bin/deployer-secrets");
     expect(script).toContain("DEPLOYER_SECRETS_SCRIPT_URL");
     expect(script).toContain("install_secrets_cli");
+    expect(script).toContain("state-cli.mjs");
+    expect(script).toContain("/usr/local/bin/deployer-state.mjs");
+    expect(script).toContain("/usr/local/bin/deployer-state");
+    expect(script).toContain("DEPLOYER_STATE_SCRIPT_URL");
+    expect(script).toContain("install_state_cli");
     expect(script).toContain('mkdir -p "$DATA_DIR" /src/data /etc/deployer /root/.docker');
     expect(script).toContain('chmod 700 "$DATA_DIR" /root/.docker');
     expect(script).toContain("-v /root/.docker:/root/.docker:ro");

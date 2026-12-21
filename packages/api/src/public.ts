@@ -37,6 +37,13 @@ export type PublicDeployRunKind = "apply" | "redeploy";
 
 export type PublicDeployRunStatus = "running" | "success" | "failed";
 
+export interface PublicScheduledRun {
+  at: string;
+  reason?: string;
+  declaredByRunId?: string;
+  declaredAt?: string;
+}
+
 export interface PublicDeployRunSummary {
   runId: string;
   kind: PublicDeployRunKind;
@@ -44,6 +51,8 @@ export interface PublicDeployRunSummary {
   commit: string | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Next run declared by this run when it finished, if any. */
+  nextRun: PublicScheduledRun | null;
 }
 
 export interface PublicDeployRun {
@@ -53,7 +62,38 @@ export interface PublicDeployRun {
   commit: string | null;
   startedAt: string;
   finishedAt: string | null;
+  nextRun: PublicScheduledRun | null;
   logs: string;
+}
+
+export interface PublicBackupMetadataEntry {
+  name: string;
+  value: string;
+}
+
+export interface PublicBackupSnapshotInput {
+  at?: string;
+  label?: string;
+  reference?: string;
+  metadata?: PublicBackupMetadataEntry[];
+}
+
+export interface PublicBackupSnapshot {
+  at: string;
+  label?: string;
+  reference?: string;
+  metadata: PublicBackupMetadataEntry[];
+  recordedByRunId?: string;
+}
+
+export interface PublicServiceBackupState {
+  service: string;
+  lastBackup: PublicBackupSnapshot | null;
+  lastRestore: PublicBackupSnapshot | null;
+}
+
+export interface PublicScheduleState {
+  nextRun: PublicScheduledRun | null;
 }
 
 export interface PublicSecretVariable {
@@ -129,5 +169,27 @@ export interface PublicGraph {
     backup: () => QueryResult<string>;
     /** Validate and merge a plaintext JSON backup; returns the restored counts and view. */
     restore: (jsonText: string) => MutationResult<PublicSecretsRestoreResult>;
+  };
+  backups: {
+    /** Persisted per-service backup/restore metadata, sorted by service name. */
+    list: () => QueryResult<PublicServiceBackupState[]>;
+    /** One service's backup/restore metadata; unknown services return 404. */
+    get: (service: string) => QueryResult<PublicServiceBackupState>;
+    /** Record a completed user-owned backup for a service. */
+    recordBackup: (
+      service: string,
+      snapshot: PublicBackupSnapshotInput,
+    ) => MutationResult<PublicServiceBackupState>;
+    /** Record a completed user-owned restore for a service. */
+    recordRestore: (
+      service: string,
+      snapshot: PublicBackupSnapshotInput,
+    ) => MutationResult<PublicServiceBackupState>;
+  };
+  schedule: {
+    /** The persisted next scheduled run; the controller does not trigger it yet. */
+    get: () => QueryResult<PublicScheduleState>;
+    /** Clear the persisted next scheduled run. */
+    clear: () => MutationResult<PublicScheduleState>;
   };
 }

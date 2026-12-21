@@ -9,6 +9,8 @@ import { ObsoleteStore } from "../service/obsolete.ts";
 import { DeployRepository } from "./repo.ts";
 import { DEFAULT_RUN_TIMEOUT_MS, runDeployContainer } from "./run.ts";
 import { DeployRunStore } from "./runs.ts";
+import { ScheduleStore } from "../schedule/store.ts";
+import type { ScheduledRun } from "@dldc/deployer-api";
 
 export interface ApplyRequest {
   /** Gzipped npm package tarball. */
@@ -55,6 +57,8 @@ export interface ApplyServiceOptions {
   obsolete?: ObsoleteStore;
   /** Shared deploy run history store; defaults to one rooted at `rootDir`. */
   runs?: DeployRunStore;
+  /** Shared next-run schedule store; defaults to one rooted at `rootDir`. */
+  schedule?: ScheduleStore;
 }
 
 /**
@@ -77,6 +81,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
   const workRoot = join(options.rootDir, "run", "work");
   const obsolete = options.obsolete ?? new ObsoleteStore(options.rootDir);
   const runs = options.runs ?? new DeployRunStore(options.rootDir);
+  const schedule = options.schedule ?? new ScheduleStore(options.rootDir);
 
   return {
     apply(request) {
@@ -112,6 +117,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
 
     try {
       let status: ApplyStatus = "failed";
+      let nextRun: ScheduledRun | null = null;
       try {
         log("info", `apply started (${runId})`);
         log("info", `package ${describePackage(pkg)}`);
@@ -136,15 +142,24 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
           log,
           kind: "apply",
         });
+        const committedSchedule = await schedule.commitPending(runId);
+        nextRun = committedSchedule ?? null;
+        if (nextRun === null) {
+          if (committedSchedule === null) log("info", "next scheduled run cleared");
+        } else {
+          log("info", `next run scheduled for ${nextRun.at}`);
+        }
         status = "success";
       } catch (error) {
         log("error", errorMessage(error));
+        schedule.discardPending(runId);
       }
 
-      await writer.finish({ status, commit });
+      await writer.finish({ status, commit, nextRun: status === "success" ? nextRun : null });
       return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);
+      schedule.discardPending(runId);
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -163,6 +178,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
 
     try {
       let status: ApplyStatus = "failed";
+      let nextRun: ScheduledRun | null = null;
       try {
         log("info", `redeploy started (${runId})`);
         log("info", `source ${source}`);
@@ -186,15 +202,24 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
           log,
           kind: "redeploy",
         });
+        const committedSchedule = await schedule.commitPending(runId);
+        nextRun = committedSchedule ?? null;
+        if (nextRun === null) {
+          if (committedSchedule === null) log("info", "next scheduled run cleared");
+        } else {
+          log("info", `next run scheduled for ${nextRun.at}`);
+        }
         status = "success";
       } catch (error) {
         log("error", errorMessage(error));
+        schedule.discardPending(runId);
       }
 
-      await writer.finish({ status, commit });
+      await writer.finish({ status, commit, nextRun: status === "success" ? nextRun : null });
       return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);
+      schedule.discardPending(runId);
       await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }

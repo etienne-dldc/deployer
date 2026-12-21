@@ -67,6 +67,31 @@ describe("executeQuery / executeMutation", () => {
     expect(DEFAULT_GRAPH_ENDPOINT).toBe("/api/graph");
   });
 
+  it("queries backup state and schedule through the public graph", async () => {
+    const backups = [
+      {
+        service: "postgres",
+        lastBackup: { at: "2026-02-01T00:00:00.000Z", metadata: [] },
+        lastRestore: null,
+      },
+    ];
+    const backupsMock = mockFetch(() => jsonResponse(backups));
+    await expect(executeQuery(graph.PublicGraph.backups.list())).resolves.toEqual(backups);
+    expect(backupsMock.requests[0]?.url.pathname).toBe("/api/graph/PublicGraph.backups.list");
+
+    const schedule = { nextRun: { at: "2026-03-01T00:00:00.000Z", reason: "nightly" } };
+    const scheduleMock = mockFetch(() => jsonResponse(schedule));
+    await expect(executeQuery(graph.PublicGraph.schedule.get())).resolves.toEqual(schedule);
+    expect(scheduleMock.requests[0]?.url.pathname).toBe("/api/graph/PublicGraph.schedule.get");
+
+    const clearMock = mockFetch(() => jsonResponse({ nextRun: null }));
+    await expect(executeMutation(graph.PublicGraph.schedule.clear())).resolves.toEqual({
+      nextRun: null,
+    });
+    expect(clearMock.requests[0]?.url.pathname).toBe("/api/graph/PublicGraph.schedule.clear");
+    expect(clearMock.requests[0]?.init?.method).toBe("POST");
+  });
+
   it("sends deploy list and deploy log query paths with JsonURL args", async () => {
     const summaries = [
       {

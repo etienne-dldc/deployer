@@ -24,6 +24,13 @@ describe("Graph", () => {
     expect(graph.Graph.secrets.ensure).toBeDefined();
     expect(graph.Graph.image.resolve).toBeDefined();
     expect(graph.Graph.registry.login).toBeDefined();
+    expect(graph.Graph.backup.list).toBeDefined();
+    expect(graph.Graph.backup.get).toBeDefined();
+    expect(graph.Graph.backup.recordBackup).toBeDefined();
+    expect(graph.Graph.backup.recordRestore).toBeDefined();
+    expect(graph.Graph.schedule.current).toBeDefined();
+    expect(graph.Graph.schedule.setNextRun).toBeDefined();
+    expect(graph.Graph.schedule.clearNextRun).toBeDefined();
 
     const api = extractApi(graph, ["Graph"]);
     const service = api.entries[0]?.children.find((child) => child.name === "service");
@@ -38,5 +45,7 @@ describe("Graph", () => {
       expect(registry.children.map((child) => child.name)).toEqual(["login"]);
     }
     expect(api.types.map((type) => type.name)).toContain("RegistryCredentials");
+    expect(api.types.map((type) => type.name)).toContain("ServiceBackupState");
+    expect(api.types.map((type) => type.name)).toContain("ScheduledRun");
   });
 });

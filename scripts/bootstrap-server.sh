@@ -18,6 +18,8 @@ WRAPPER_PATH="/usr/local/bin/deployer-apply"
 FORCED_COMMAND="$WRAPPER_PATH"
 SECRETS_CLI_PATH="/usr/local/bin/deployer-secrets.mjs"
 SECRETS_WRAPPER_PATH="/usr/local/bin/deployer-secrets"
+STATE_CLI_PATH="/usr/local/bin/deployer-state.mjs"
+STATE_WRAPPER_PATH="/usr/local/bin/deployer-state"
 SSH_PUBLIC_KEY="${DEPLOYER_SSH_PUBLIC_KEY:-}"
 SSH_KEY_FILE=""
 TMP_DIR=""
@@ -41,8 +43,8 @@ usage() {
 Usage: bootstrap-server.sh [options]
 
 Bootstraps Docker Swarm, secrets, the SSH deploy transport, the host secrets
-CLI, and the deployer controller on this Linux host. Re-running updates the
-controller in place.
+and state CLIs, and the deployer controller on this Linux host. Re-running
+updates the controller in place.
 
 Registry credentials: run `docker login <registry>` as root on this host (or
 place config.json in /root/.docker). Bootstrap creates /root/.docker (0700)
@@ -71,6 +73,7 @@ Environment:
   DEPLOYER_NODE_BASE_URL      Node.js dist mirror (default: https://nodejs.org/dist)
   DEPLOYER_APPLY_SCRIPT_URL   apply.mjs URL used by the curl | bash form
   DEPLOYER_SECRETS_SCRIPT_URL secrets-cli.mjs URL used by the curl | bash form
+  DEPLOYER_STATE_SCRIPT_URL   state-cli.mjs URL used by the curl | bash form
 EOF
 }
 
@@ -318,6 +321,15 @@ install_secrets_cli() {
     "secrets CLI"
 }
 
+install_state_cli() {
+  install_node_script \
+    "state-cli.mjs" \
+    "${DEPLOYER_STATE_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/state-cli.mjs}" \
+    "$STATE_CLI_PATH" \
+    "$STATE_WRAPPER_PATH" \
+    "state CLI"
+}
+
 write_token() {
   local token="" tmp_token tmp_env
   if [[ -n "${DEPLOYER_TOKEN:-}" ]]; then
@@ -511,6 +523,7 @@ main() {
   ensure_node
   install_apply_script
   install_secrets_cli
+  install_state_cli
   write_token
   install_ssh_key
   start_controller
@@ -522,6 +535,7 @@ main() {
   log "  token file:           $TOKEN_FILE (0600, owner $DEPLOYER_USER)"
   log "  ssh user:             $DEPLOYER_USER (forced command $FORCED_COMMAND)"
   log "  secrets CLI:          $SECRETS_WRAPPER_PATH (reads $TOKEN_FILE)"
+  log "  state CLI:            $STATE_WRAPPER_PATH (reads $TOKEN_FILE)"
   log "Next: configure DNS and GitHub Actions secrets, then push a deploy package."
 }
 

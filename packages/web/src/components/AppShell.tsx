@@ -40,6 +40,11 @@ export function AppShell() {
                   Secrets
                 </Link>
               </li>
+              <li>
+                <Link to="/backups" className={navLinkClass} activeOptions={{ exact: true }}>
+                  Backups
+                </Link>
+              </li>
             </ul>
           </nav>
         </div>

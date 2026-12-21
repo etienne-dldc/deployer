@@ -1,10 +1,12 @@
 import { fn, type TGraphOf, type TResolver } from "@dldc/ts-api/server";
 import type { Graph } from "@dldc/deployer-api";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import type { BackupStore } from "../backup/store.ts";
 import type { DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import type { ScheduleStore } from "../schedule/store.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
@@ -25,6 +27,8 @@ export function createResolvers(
   networks: NetworkManager,
   images: ImageManager,
   dockerAuth: DockerAuthStore,
+  backups: BackupStore,
+  schedule: ScheduleStore,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -73,6 +77,36 @@ export function createResolvers(
 
     fn(graph.Graph.registry.login, (_context, [serverAddress, credentials]) => {
       dockerAuth.authenticate(serverAddress, credentials);
+      return null;
+    }),
+
+    fn(graph.Graph.backup.list, () => backups.list()),
+
+    fn(graph.Graph.backup.get, (_context, [service]) => backups.get(service)),
+
+    fn(graph.Graph.backup.recordBackup, (context, [service, snapshot]) =>
+      backups.recordBackup(service, snapshot, {
+        recordedByRunId: context.getOrFail(RunKey.Consumer).id,
+      }),
+    ),
+
+    fn(graph.Graph.backup.recordRestore, (context, [service, snapshot]) =>
+      backups.recordRestore(service, snapshot, {
+        recordedByRunId: context.getOrFail(RunKey.Consumer).id,
+      }),
+    ),
+
+    fn(graph.Graph.schedule.current, () => schedule.current()),
+
+    fn(graph.Graph.schedule.setNextRun, (context, [input]) => {
+      const run = context.getOrFail(RunKey.Consumer);
+      schedule.setPending(run.id, input);
+      return null;
+    }),
+
+    fn(graph.Graph.schedule.clearNextRun, (context) => {
+      const run = context.getOrFail(RunKey.Consumer);
+      schedule.setPending(run.id, null);
       return null;
     }),
   ];

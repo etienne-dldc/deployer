@@ -47,6 +47,7 @@ describe("DeployRunStore", () => {
       status: "running",
       commit: null,
       finishedAt: null,
+      nextRun: null,
     });
     expect(Number.isNaN(Date.parse(running.startedAt))).toBe(false);
 
@@ -94,6 +95,7 @@ describe("DeployRunStore", () => {
         commit,
         startedAt: running.startedAt,
         finishedAt: finished.finishedAt,
+        nextRun: null,
       },
     ]);
     expect(listed[0]).not.toHaveProperty("logs");
@@ -223,5 +225,57 @@ describe("DeployRunStore", () => {
     await expect(runs.get(staleAtStartup)).resolves.toMatchObject({ status: "failed" });
     const listed = await runs.list();
     expect(listed.every((run) => run.status !== "running")).toBe(true);
+  });
+
+  it("persists the next run declared when finishing and defaults old records to null", async () => {
+    const runId = randomUUID();
+    const nextRun = {
+      at: "2026-03-01T00:00:00.000Z",
+      reason: "nightly",
+      declaredByRunId: runId,
+      declaredAt: "2026-02-01T00:00:00.000Z",
+    };
+    const writer = await runs.start({ runId, kind: "redeploy" });
+    await writer.finish({ status: "success", commit: "abc123", nextRun });
+
+    const stored = await runs.get(runId);
+    expect(stored.nextRun).toEqual(nextRun);
+    const reloaded = new DeployRunStore(directory);
+    await expect(reloaded.get(runId)).resolves.toMatchObject({ nextRun });
+    const raw = JSON.parse(
+      await readFile(join(directory, RUNS_DIRNAME, runId, RUN_META_FILENAME), "utf8"),
+    ) as { nextRun: unknown };
+    expect(raw.nextRun).toEqual(nextRun);
+
+    const legacyId = randomUUID();
+    await writeRawRun(
+      legacyId,
+      {
+        runId: legacyId,
+        kind: "apply",
+        status: "success",
+        commit: null,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:05.000Z",
+      },
+      "legacy\n",
+    );
+    await expect(runs.get(legacyId)).resolves.toMatchObject({ nextRun: null });
+
+    const invalidId = randomUUID();
+    await writeRawRun(
+      invalidId,
+      {
+        runId: invalidId,
+        kind: "apply",
+        status: "success",
+        commit: null,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:05.000Z",
+        nextRun: { at: "not-a-date" },
+      },
+      "invalid\n",
+    );
+    await expect(runs.get(invalidId)).rejects.toThrow(/ISO-8601/);
   });
 });

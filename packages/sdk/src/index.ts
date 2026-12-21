@@ -7,20 +7,28 @@
  * runner passes to the package's default export.
  */
 export type {
+  BackupMetadataEntry,
+  BackupSnapshot,
+  BackupSnapshotInput,
+  DeployBackupApi,
   DeployContext,
   DeployImageApi,
   DeployLogger,
   DeployNetworkApi,
   DeployRegistryApi,
+  DeployScheduleApi,
   DeploySecretsApi,
   DeployServiceApi,
   DeployWaitApi,
+  NextRunInput,
   RegistryCredentials,
+  ScheduledRun,
   SecretDeclaration,
   SecretDeclarations,
   SecretSnapshot,
   SecretType,
   SecretValues,
+  ServiceBackupState,
 } from "./context.ts";
 
 export type {

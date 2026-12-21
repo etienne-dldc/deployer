@@ -1,15 +1,31 @@
 import type {
+  BackupMetadataEntry,
+  BackupSnapshot,
+  BackupSnapshotInput,
+  NextRunInput,
   RegistryCredentials,
   RunInfo,
+  ScheduledRun,
   SecretDeclaration,
   SecretType,
+  ServiceBackupState,
   ServiceConfig,
   ServiceState,
   ServiceVersion,
   WaitServiceOptions,
 } from "@dldc/deployer-api";
 
-export type { RegistryCredentials, SecretDeclaration, SecretType };
+export type {
+  BackupMetadataEntry,
+  BackupSnapshot,
+  BackupSnapshotInput,
+  NextRunInput,
+  RegistryCredentials,
+  ScheduledRun,
+  SecretDeclaration,
+  SecretType,
+  ServiceBackupState,
+};
 
 /** Run log sink. Lines are streamed into the apply result. */
 export interface DeployLogger {
@@ -92,6 +108,33 @@ export interface DeployRegistryApi {
 }
 
 /**
+ * Controller-owned backup/restore metadata.
+ *
+ * Backing up and restoring data stays in deploy code (or operator tooling);
+ * these calls only persist and read when it happened and what it covered.
+ */
+export interface DeployBackupApi {
+  /** Persisted per-service backup/restore metadata, sorted by service name. */
+  list(): Promise<ServiceBackupState[]>;
+  /** One service's metadata, or null when nothing is recorded. */
+  get(service: string): Promise<ServiceBackupState | null>;
+  /** Record a completed backup for a service. Defaults `at` to now. */
+  recordBackup(service: string, snapshot?: BackupSnapshotInput): Promise<ServiceBackupState>;
+  /** Record a completed restore for a service. Defaults `at` to now. */
+  recordRestore(service: string, snapshot?: BackupSnapshotInput): Promise<ServiceBackupState>;
+}
+
+/** Persist the next scheduled run declared by this run when it succeeds. */
+export interface DeployScheduleApi {
+  /** The currently persisted next scheduled run, if any. */
+  current(): Promise<ScheduledRun | null>;
+  /** Declare the next scheduled run; committed only if this run succeeds. */
+  setNextRun(input: NextRunInput): Promise<void>;
+  /** Clear the next scheduled run; committed only if this run succeeds. */
+  clearNextRun(): Promise<void>;
+}
+
+/**
  * What a deploy package receives when it runs.
  *
  * The context is the artifact's whole runtime: it is created by the runner
@@ -111,6 +154,8 @@ export interface DeployContext {
   readonly secrets: DeploySecretsApi;
   readonly image: DeployImageApi;
   readonly registry: DeployRegistryApi;
+  readonly backup: DeployBackupApi;
+  readonly schedule: DeployScheduleApi;
   /** Compare a desired config with `inspect().config`, ignoring map ordering. */
   equal(a: unknown, b: unknown): boolean;
   /** Read a file from the package. Rejects paths outside it. */

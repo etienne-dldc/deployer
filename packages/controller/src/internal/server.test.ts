@@ -12,10 +12,12 @@ import type {
   ServiceVersion,
 } from "@dldc/deployer-sdk";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import { BackupStore } from "../backup/store.ts";
 import { createDockerAuthStore, type DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import { ScheduleStore } from "../schedule/store.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { createDeployerEngine } from "./engine.ts";
@@ -92,6 +94,8 @@ describe("internal socket", () => {
   let services: FakeServices;
   let secrets: SecretsStore;
   let obsolete: ObsoleteStore;
+  let backups: BackupStore;
+  let schedule: ScheduleStore;
   let networks: FakeNetworks;
   let images: FakeImages;
   let dockerAuth: DockerAuthStore;
@@ -105,6 +109,8 @@ describe("internal socket", () => {
     services = new FakeServices();
     secrets = new SecretsStore(join(directory, "secrets"));
     obsolete = new ObsoleteStore(directory);
+    backups = new BackupStore(directory);
+    schedule = new ScheduleStore(directory);
     networks = new FakeNetworks();
     images = new FakeImages();
     dockerAuth = createDockerAuthStore(join(directory, "docker-config.json"));
@@ -119,6 +125,8 @@ describe("internal socket", () => {
       networks,
       images,
       dockerAuth,
+      backups,
+      schedule,
     );
     server = await createInternalServer({ socketPath, tokens, engine });
   });
@@ -290,6 +298,91 @@ describe("internal socket", () => {
     );
   });
 
+  it("records and reads service backup metadata through the graph", async () => {
+    await expect(executeQuery(q.Graph.backup.list(), options)).resolves.toEqual([]);
+    await expect(executeQuery(q.Graph.backup.get("postgres"), options)).resolves.toBeNull();
+
+    const recorded = await executeQuery(
+      q.Graph.backup.recordBackup("postgres", {
+        at: "2026-02-01T10:00:00+01:00",
+        label: "nightly",
+        reference: "s3://backups/postgres-2026-02-01.dump",
+        metadata: [
+          { name: "sizeBytes", value: "1024" },
+          { name: "tool", value: "pg_dump" },
+        ],
+      }),
+      options,
+    );
+    expect(recorded).toEqual({
+      service: "postgres",
+      lastBackup: {
+        at: "2026-02-01T09:00:00.000Z",
+        label: "nightly",
+        reference: "s3://backups/postgres-2026-02-01.dump",
+        metadata: [
+          { name: "sizeBytes", value: "1024" },
+          { name: "tool", value: "pg_dump" },
+        ],
+        recordedByRunId: "run-1",
+      },
+      lastRestore: null,
+    });
+
+    const restored = await executeQuery(
+      q.Graph.backup.recordRestore("postgres", { label: "restored nightly" }),
+      options,
+    );
+    expect(restored.lastBackup).toEqual(recorded.lastBackup);
+    expect(restored.lastRestore).toMatchObject({
+      label: "restored nightly",
+      metadata: [],
+      recordedByRunId: "run-1",
+    });
+    await expect(executeQuery(q.Graph.backup.list(), options)).resolves.toEqual([restored]);
+    await expect(executeQuery(q.Graph.backup.get("postgres"), options)).resolves.toEqual(restored);
+  });
+
+  it("validates backup metadata and schedule declarations through the graph", async () => {
+    await expect(
+      executeQuery(q.Graph.backup.recordBackup("bad name", {}), options),
+    ).rejects.toThrow(/invalid service name/);
+    await expect(
+      executeQuery(
+        q.Graph.backup.recordBackup("postgres", {
+          metadata: [
+            { name: "a", value: "1" },
+            { name: "a", value: "2" },
+          ],
+        }),
+        options,
+      ),
+    ).rejects.toThrow(/duplicate/);
+    await expect(
+      executeQuery(q.Graph.backup.recordBackup("postgres", { at: "not-a-date" }), options),
+    ).rejects.toThrow(/ISO-8601/);
+
+    await expect(executeQuery(q.Graph.schedule.current(), options)).resolves.toBeNull();
+    await expect(
+      executeQuery(
+        q.Graph.schedule.setNextRun({ at: "2026-03-01T00:00:00Z", reason: "nightly" }),
+        options,
+      ),
+    ).resolves.toBeNull();
+    expect(schedule.pending("run-1")).toMatchObject({
+      at: "2026-03-01T00:00:00.000Z",
+      reason: "nightly",
+      declaredByRunId: "run-1",
+    });
+    await expect(executeQuery(q.Graph.schedule.current(), options)).resolves.toBeNull();
+
+    await expect(
+      executeQuery(q.Graph.schedule.setNextRun({ at: "soon" }), options),
+    ).rejects.toThrow(/ISO-8601/);
+    await expect(executeQuery(q.Graph.schedule.clearNextRun(), options)).resolves.toBeNull();
+    expect(schedule.pending("run-1")).toBeNull();
+  });
+
   it("rejects a stale version", async () => {
     await executeQuery(q.Graph.service.create("hello", hello), options);
     await executeQuery(q.Graph.service.update("hello", hello, { version: 1 }), options);
@@ -333,6 +426,8 @@ describe("internal socket", () => {
       networks,
       images,
       dockerAuth,
+      backups,
+      schedule,
     );
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(

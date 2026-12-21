@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type {
   PublicDeployResult,
   PublicGraph,
+  PublicScheduleState,
   PublicSecretValueInput,
   PublicServiceRemoveResult,
   PublicServiceSummary,
@@ -17,7 +18,9 @@ import {
 } from "@dldc/ts-api/server";
 import { webBuiltins } from "@dldc/ts-api/transports/web/builtins";
 import { mutationResolver, queryResolver } from "@dldc/ts-api/transports/web/resolvers";
+import { BackupNotFoundError, type BackupStore } from "./backup/store.ts";
 import type { DeployRunStore } from "./pipeline/runs.ts";
+import type { ScheduleStore } from "./schedule/store.ts";
 import { SecretValidationError } from "./secrets/errors.ts";
 import type { SecretsStore } from "./secrets/store.ts";
 import { compareText } from "./secrets/view.ts";
@@ -70,6 +73,8 @@ export function createPublicGraphEngine(
   obsolete: ObsoleteStore,
   redeploy: PublicRedeployHandler,
   runs: DeployRunStore,
+  backups: BackupStore,
+  schedule: ScheduleStore,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
     builtins: createBuiltins({ ...webBuiltins }),
@@ -102,6 +107,24 @@ export function createPublicGraphEngine(
     mutationResolver(graph.PublicGraph.secrets.restore, (_context, [jsonText]) =>
       secrets.restore(parseBackupText(jsonText)),
     ),
+    queryResolver(graph.PublicGraph.backups.list, () => backups.list()),
+    queryResolver(graph.PublicGraph.backups.get, async (_context, [service]) => {
+      const state = await backups.get(service);
+      if (state === null) throw new BackupNotFoundError(service);
+      return state;
+    }),
+    mutationResolver(graph.PublicGraph.backups.recordBackup, (_context, [service, snapshot]) =>
+      backups.recordBackup(service, snapshot),
+    ),
+    mutationResolver(graph.PublicGraph.backups.recordRestore, (_context, [service, snapshot]) =>
+      backups.recordRestore(service, snapshot),
+    ),
+    queryResolver(graph.PublicGraph.schedule.get, async (): Promise<PublicScheduleState> => ({
+      nextRun: await schedule.current(),
+    })),
+    mutationResolver(graph.PublicGraph.schedule.clear, async (): Promise<PublicScheduleState> => ({
+      nextRun: await schedule.clear(),
+    })),
   ];
   const engine = createEngine({
     graph,

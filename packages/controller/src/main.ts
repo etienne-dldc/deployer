@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { BackupStore } from "./backup/store.ts";
 import { loadConfig } from "./config.ts";
 import { createDockerAuthStore } from "./docker/auth.ts";
 import { createDockerClient } from "./docker/client.ts";
@@ -13,6 +14,7 @@ import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
 import { DeployRunStore } from "./pipeline/runs.ts";
+import { ScheduleStore } from "./schedule/store.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
 import { createPublicGraphEngine } from "./public-graph.ts";
@@ -30,7 +32,18 @@ const networks = createNetworkManager(docker);
 const images = createImageManager(docker, { dockerAuth });
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
-const { engine } = createDeployerEngine(services, secrets, obsolete, networks, images, dockerAuth);
+const backups = new BackupStore(config.rootDir);
+const schedule = new ScheduleStore(config.rootDir);
+const { engine } = createDeployerEngine(
+  services,
+  secrets,
+  obsolete,
+  networks,
+  images,
+  dockerAuth,
+  backups,
+  schedule,
+);
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));
 const runs = new DeployRunStore(config.rootDir);
@@ -44,6 +57,7 @@ const apply = createApplyService({
   runTimeoutMs: config.runTimeoutMs,
   obsolete,
   runs,
+  schedule,
 });
 const { engine: publicGraphEngine } = createPublicGraphEngine(
   services,
@@ -51,6 +65,8 @@ const { engine: publicGraphEngine } = createPublicGraphEngine(
   obsolete,
   () => apply.redeploy(),
   runs,
+  backups,
+  schedule,
 );
 
 const internal = await createInternalServer({
@@ -76,6 +92,8 @@ const server = createServer(
   obsolete,
   (request) => apply.redeploy(request),
   publicGraphEngine,
+  backups,
+  schedule,
 );
 
 server.listen(config.port, config.host, () => {

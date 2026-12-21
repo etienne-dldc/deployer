@@ -1,17 +1,21 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type {
+  BackupSnapshotInput,
   DeployContext,
   DeployLogger,
   DeployServiceApi,
   LogLevel,
+  NextRunInput,
   RegistryCredentials,
   RunInfo,
+  ScheduledRun,
   SecretDeclarationEntry,
   SecretDeclarations,
   SecretSnapshot,
   SecretSnapshotWire,
   SecretValues,
+  ServiceBackupState,
   ServiceState,
   ServiceVersion,
   WaitServiceOptions,
@@ -91,6 +95,30 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     registry: {
       login: (serverAddress: string, credentials: RegistryCredentials) =>
         options.call<null>(["Graph", "registry", "login"], [serverAddress, credentials]),
+    },
+    backup: {
+      list: () => options.call<ServiceBackupState[]>(["Graph", "backup", "list"], []),
+      get: (service) =>
+        options.call<ServiceBackupState | null>(["Graph", "backup", "get"], [service]),
+      recordBackup: (service: string, snapshot?: BackupSnapshotInput) =>
+        options.call<ServiceBackupState>(
+          ["Graph", "backup", "recordBackup"],
+          [service, snapshot ?? {}],
+        ),
+      recordRestore: (service: string, snapshot?: BackupSnapshotInput) =>
+        options.call<ServiceBackupState>(
+          ["Graph", "backup", "recordRestore"],
+          [service, snapshot ?? {}],
+        ),
+    },
+    schedule: {
+      current: () => options.call<ScheduledRun | null>(["Graph", "schedule", "current"], []),
+      async setNextRun(input: NextRunInput): Promise<void> {
+        await options.call<null>(["Graph", "schedule", "setNextRun"], [input]);
+      },
+      async clearNextRun(): Promise<void> {
+        await options.call<null>(["Graph", "schedule", "clearNextRun"], []);
+      },
     },
     equal,
     readAsset: (path) => readFile(resolveAsset(packageDir, path)),

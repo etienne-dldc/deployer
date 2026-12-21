@@ -48,6 +48,29 @@ describe("createHarness", () => {
             undeclared: ["caddy/OLD"],
           } as never;
         }
+        if (path.join(".") === "Graph.backup.list") return [] as never;
+        if (path.join(".") === "Graph.backup.get") return null as never;
+        if (path.join(".") === "Graph.backup.recordBackup") {
+          return {
+            service: "postgres",
+            lastBackup: {
+              at: "2026-02-01T00:00:00.000Z",
+              metadata: [],
+            },
+            lastRestore: null,
+          } as never;
+        }
+        if (path.join(".") === "Graph.backup.recordRestore") {
+          return {
+            service: "postgres",
+            lastBackup: null,
+            lastRestore: {
+              at: "2026-02-02T00:00:00.000Z",
+              metadata: [],
+            },
+          } as never;
+        }
+        if (path.join(".") === "Graph.schedule.current") return null as never;
         return null as never;
       },
     });
@@ -82,6 +105,21 @@ describe("createHarness", () => {
       undeclared: ["caddy/OLD"],
     });
 
+    await expect(harness.context.backup.list()).resolves.toEqual([]);
+    await expect(harness.context.backup.get("postgres")).resolves.toBeNull();
+    await expect(harness.context.backup.recordBackup("postgres")).resolves.toMatchObject({
+      service: "postgres",
+      lastRestore: null,
+    });
+    await expect(
+      harness.context.backup.recordRestore("postgres", { label: "restored" }),
+    ).resolves.toMatchObject({ service: "postgres", lastBackup: null });
+    await expect(harness.context.schedule.current()).resolves.toBeNull();
+    await expect(
+      harness.context.schedule.setNextRun({ at: "2026-03-01T00:00:00Z", reason: "nightly" }),
+    ).resolves.toBeUndefined();
+    await expect(harness.context.schedule.clearNextRun()).resolves.toBeUndefined();
+
     expect(calls.slice(1)).toEqual([
       { path: ["Graph", "service", "inspect"], args: ["hello"] },
       { path: ["Graph", "service", "create"], args: ["hello", config] },
@@ -111,6 +149,19 @@ describe("createHarness", () => {
           ],
         ],
       },
+      { path: ["Graph", "backup", "list"], args: [] },
+      { path: ["Graph", "backup", "get"], args: ["postgres"] },
+      { path: ["Graph", "backup", "recordBackup"], args: ["postgres", {}] },
+      {
+        path: ["Graph", "backup", "recordRestore"],
+        args: ["postgres", { label: "restored" }],
+      },
+      { path: ["Graph", "schedule", "current"], args: [] },
+      {
+        path: ["Graph", "schedule", "setNextRun"],
+        args: [{ at: "2026-03-01T00:00:00Z", reason: "nightly" }],
+      },
+      { path: ["Graph", "schedule", "clearNextRun"], args: [] },
     ]);
   });
 

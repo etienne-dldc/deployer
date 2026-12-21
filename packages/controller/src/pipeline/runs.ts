@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { ScheduledRun } from "@dldc/deployer-api";
+import { parseScheduledRun } from "../schedule/store.ts";
 
 export const RUNS_DIRNAME = "runs";
 export const RUN_META_FILENAME = "meta.json";
@@ -25,6 +27,7 @@ export interface DeployRunSummary {
   commit: string | null;
   startedAt: string;
   finishedAt: string | null;
+  nextRun: ScheduledRun | null;
 }
 
 export interface DeployRun extends DeployRunSummary {
@@ -41,6 +44,7 @@ export interface StartDeployRunInput {
 export interface FinishDeployRunInput {
   status: "success" | "failed";
   commit?: string | null;
+  nextRun?: ScheduledRun | null;
 }
 
 export interface DeployRunWriter {
@@ -115,6 +119,7 @@ export class DeployRunStore {
       commit,
       startedAt: input.startedAt ?? new Date().toISOString(),
       finishedAt: null,
+      nextRun: null,
     };
 
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
@@ -198,6 +203,7 @@ export class DeployRunStore {
         commit: update.commit !== undefined ? update.commit : currentMeta.commit,
         status: update.status,
         finishedAt: new Date().toISOString(),
+        nextRun: update.nextRun === undefined ? currentMeta.nextRun : update.nextRun,
       };
       try {
         await this.#writeMeta(input.runId, next);
@@ -379,6 +385,7 @@ function serializeMeta(meta: DeployRunSummary): string {
       commit: meta.commit,
       startedAt: meta.startedAt,
       finishedAt: meta.finishedAt,
+      nextRun: meta.nextRun,
     },
     null,
     2,
@@ -417,6 +424,15 @@ function parseMeta(runId: string, content: string, path: string): DeployRunSumma
     throw new Error(`deploy run metadata ${path} has an invalid finishedAt`);
   }
 
+  let nextRun: ScheduledRun | null = null;
+  if (parsed.nextRun !== undefined) {
+    try {
+      nextRun = parseScheduledRun(parsed.nextRun, `deploy run metadata ${path} nextRun`);
+    } catch (error) {
+      throw new Error(errorMessage(error));
+    }
+  }
+
   return {
     runId,
     kind,
@@ -424,7 +440,12 @@ function parseMeta(runId: string, content: string, path: string): DeployRunSumma
     commit,
     startedAt,
     finishedAt,
+    nextRun,
   };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

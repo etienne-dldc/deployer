@@ -14,6 +14,7 @@ import {
   secretStatusLabel,
   secretTypeLabel,
   shortCommit,
+  summarizeNextRun,
   summarizeSecrets,
 } from "./format.ts";
 
@@ -132,6 +133,18 @@ describe("format helpers", () => {
     expect(expectedValueHint(view.groups[0]!.variables[0]!)).toMatch(/never be displayed/);
     expect(expectedValueHint(view.groups[0]!.variables[1]!)).toBe("Enter a string value.");
     expect(backupFileName()).toBe("deployer-secrets-backup.json");
+  });
+
+  it("summarizes a declared next run", () => {
+    expect(summarizeNextRun({ at: "2026-03-01T00:00:00.000Z" })).toBe("");
+    expect(
+      summarizeNextRun({
+        at: "2026-03-01T00:00:00.000Z",
+        reason: "nightly",
+        declaredByRunId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: "2026-02-01T00:00:00.000Z",
+      }),
+    ).toContain("nightly · declared by run 550e8400 · declared ");
   });
 
   it("describes redeploy results including failed runs and missing commits", () => {

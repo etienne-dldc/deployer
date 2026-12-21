@@ -7,11 +7,13 @@ import { executeQuery, q } from "./client.ts";
 import { equal } from "./equal.ts";
 import type { ServiceConfig } from "@dldc/deployer-sdk";
 import { PROTOCOL_VERSION } from "./protocol.ts";
+import { BackupStore } from "../backup/store.ts";
 import { createDockerAuthStore } from "../docker/auth.ts";
 import { createDockerClient } from "../docker/client.ts";
 import { createImageManager } from "../docker/images.ts";
 import { createNetworkManager } from "../docker/networks.ts";
 import { createServiceManager, type ServiceManager } from "../docker/services.ts";
+import { ScheduleStore } from "../schedule/store.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { createDeployerEngine } from "./engine.ts";
@@ -64,6 +66,8 @@ describe.skipIf(!enabled)("docker integration", () => {
 
     const secrets = new SecretsStore(secretsDir);
     const obsolete = new ObsoleteStore(dataDir);
+    const backups = new BackupStore(dataDir);
+    const schedule = new ScheduleStore(dataDir);
     const networks = createNetworkManager(docker);
     const images = createImageManager(docker);
     const dockerAuth = createDockerAuthStore(join(dataDir, "docker-config.json"));
@@ -74,6 +78,8 @@ describe.skipIf(!enabled)("docker integration", () => {
       networks,
       images,
       dockerAuth,
+      backups,
+      schedule,
     );
     server = await createInternalServer({ socketPath, tokens, engine });
   }, 30_000);

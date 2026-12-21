@@ -429,4 +429,107 @@ describe("controller server", () => {
       spy.mockRestore();
     }
   });
+
+  it("requires the deployer bearer token for backup and schedule endpoints", async () => {
+    const baseUrl = await startServer();
+    const requests: { path: string; method: string; body?: string }[] = [
+      { path: "/api/backups", method: "GET" },
+      { path: "/api/backups/postgres", method: "GET" },
+      { path: "/api/backups/postgres/backup", method: "PUT", body: "{}" },
+      { path: "/api/backups/postgres/restore", method: "PUT", body: "{}" },
+      { path: "/api/schedule", method: "GET" },
+      { path: "/api/schedule", method: "DELETE" },
+    ];
+    const headers: Record<string, string>[] = [{}, { authorization: "Bearer wrong-token" }];
+
+    for (const request of requests) {
+      for (const header of headers) {
+        const response = await fetch(`${baseUrl}${request.path}`, {
+          method: request.method,
+          headers: { "content-type": "application/json", ...header },
+          ...(request.body === undefined ? {} : { body: request.body }),
+        });
+        expect(response.status).toBe(401);
+        await expect(response.json()).resolves.toEqual({ error: "unauthorized" });
+      }
+    }
+  });
+
+  it("records and reads backup metadata and clears the schedule over REST", async () => {
+    const baseUrl = await startServer();
+
+    const initial = await fetch(`${baseUrl}/api/backups`, { headers: authHeaders });
+    expect(initial.status).toBe(200);
+    await expect(initial.json()).resolves.toEqual({ backups: [] });
+
+    const recorded = await fetch(`${baseUrl}/api/backups/postgres/backup`, {
+      method: "PUT",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({
+        at: "2026-02-01T00:00:00Z",
+        label: "nightly",
+        metadata: [{ name: "tool", value: "pg_dump" }],
+      }),
+    });
+    expect(recorded.status).toBe(200);
+    await expect(recorded.json()).resolves.toEqual({
+      service: "postgres",
+      lastBackup: {
+        at: "2026-02-01T00:00:00.000Z",
+        label: "nightly",
+        metadata: [{ name: "tool", value: "pg_dump" }],
+      },
+      lastRestore: null,
+    });
+
+    const restored = await fetch(`${baseUrl}/api/backups/postgres/restore`, {
+      method: "PUT",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ reference: "snapshot-1" }),
+    });
+    expect(restored.status).toBe(200);
+    await expect(restored.json()).resolves.toMatchObject({
+      service: "postgres",
+      lastBackup: { label: "nightly" },
+      lastRestore: { reference: "snapshot-1", metadata: [] },
+    });
+
+    const single = await fetch(`${baseUrl}/api/backups/postgres`, { headers: authHeaders });
+    expect(single.status).toBe(200);
+    await expect(single.json()).resolves.toMatchObject({ service: "postgres" });
+
+    const missing = await fetch(`${baseUrl}/api/backups/ghost`, { headers: authHeaders });
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toEqual({
+      error: 'backup state for service "ghost" not found',
+    });
+
+    const invalidService = await fetch(`${baseUrl}/api/backups/bad%20name/backup`, {
+      method: "PUT",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(invalidService.status).toBe(400);
+
+    const invalidBody = await fetch(`${baseUrl}/api/backups/postgres/backup`, {
+      method: "PUT",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ unknown: true }),
+    });
+    expect(invalidBody.status).toBe(400);
+    await expect(invalidBody.json()).resolves.toMatchObject({
+      error: expect.stringMatching(/unknown field/),
+    });
+
+    const schedule = await fetch(`${baseUrl}/api/schedule`, { headers: authHeaders });
+    expect(schedule.status).toBe(200);
+    await expect(schedule.json()).resolves.toEqual({ nextRun: null });
+
+    const cleared = await fetch(`${baseUrl}/api/schedule`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(cleared.status).toBe(200);
+    await expect(cleared.json()).resolves.toEqual({ nextRun: null });
+  });
 });

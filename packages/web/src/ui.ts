@@ -227,6 +227,11 @@ export const styles = stylex.create({
     fontSize: "var(--font-size-sm)",
     lineHeight: 1.45,
   },
+  snapshotCell: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "var(--spacing-1)",
+  },
   alertStack: {
     display: "flex",
     flexDirection: "column",

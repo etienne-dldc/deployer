@@ -7,8 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PublicDeployResult } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
 import type { Config } from "./config.ts";
+import { BackupStore } from "./backup/store.ts";
 import { NoDeployHistoryError } from "./pipeline/apply.ts";
 import { DeployRunStore } from "./pipeline/runs.ts";
+import { ScheduleStore } from "./schedule/store.ts";
 import {
   createPublicGraphEngine,
   type PublicRedeployHandler,
@@ -84,6 +86,8 @@ async function startGraphServer(
   const secrets = new SecretsStore(join(directory, "secrets"));
   const obsolete = new ObsoleteStore(directory);
   const runs = new DeployRunStore(directory);
+  const backups = new BackupStore(directory);
+  const schedule = new ScheduleStore(directory);
   if (options.obsolete !== undefined) {
     await obsolete.replace(options.obsolete);
   }
@@ -97,8 +101,26 @@ async function startGraphServer(
   const fake = fakeServices(options.services);
   const provider = options.provider ?? fake.api;
   const redeploy = options.redeploy ?? successRedeploy;
-  const { engine } = createPublicGraphEngine(provider, secrets, obsolete, redeploy, runs);
-  const server = createServer(config, success, secrets, provider, obsolete, undefined, engine);
+  const { engine } = createPublicGraphEngine(
+    provider,
+    secrets,
+    obsolete,
+    redeploy,
+    runs,
+    backups,
+    schedule,
+  );
+  const server = createServer(
+    config,
+    success,
+    secrets,
+    provider,
+    obsolete,
+    undefined,
+    engine,
+    backups,
+    schedule,
+  );
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -111,6 +133,8 @@ async function startGraphServer(
     obsolete,
     secrets,
     runs,
+    backups,
+    schedule,
   };
 }
 
@@ -231,6 +255,7 @@ describe("/api/graph/* web transport", () => {
         commit: "abcdef1234567890",
         startedAt: "2026-01-02T10:00:00.000Z",
         finishedAt: expect.any(String),
+        nextRun: null,
       },
       {
         runId: olderId,
@@ -239,6 +264,7 @@ describe("/api/graph/* web transport", () => {
         commit: null,
         startedAt: "2026-01-01T10:00:00.000Z",
         finishedAt: expect.any(String),
+        nextRun: null,
       },
     ]);
     expect(listed.body[0]).not.toHaveProperty("logs");
@@ -253,6 +279,7 @@ describe("/api/graph/* web transport", () => {
       commit: "abcdef1234567890",
       startedAt: "2026-01-02T10:00:00.000Z",
       finishedAt: listed.body[0].finishedAt,
+      nextRun: null,
       logs: "newer line 1\nnewer line 2\n",
     });
 
@@ -500,6 +527,121 @@ describe("/api/graph/* web transport", () => {
       [JSON.stringify({ version: 2, groups: {} })],
     );
     expect(invalidShape.status).toBe(400);
+  });
+
+  it("lists, reads and records service backup metadata without auth", async () => {
+    const { baseUrl } = await startGraphServer();
+
+    const initial = await graphQuery(baseUrl, ["PublicGraph", "backups", "list"]);
+    expect(initial.status).toBe(200);
+    expect(initial.body).toEqual([]);
+
+    const recorded = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "backups", "recordBackup"],
+      [
+        "postgres",
+        {
+          at: "2026-02-01T12:00:00+02:00",
+          label: "nightly",
+          reference: "backup-42",
+          metadata: [{ name: "tool", value: "pg_dump" }],
+        },
+      ],
+    );
+    expect(recorded.status).toBe(200);
+    expect(recorded.body).toEqual({
+      service: "postgres",
+      lastBackup: {
+        at: "2026-02-01T10:00:00.000Z",
+        label: "nightly",
+        reference: "backup-42",
+        metadata: [{ name: "tool", value: "pg_dump" }],
+      },
+      lastRestore: null,
+    });
+    expect(recorded.body.lastBackup).not.toHaveProperty("recordedByRunId");
+
+    const restored = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "backups", "recordRestore"],
+      ["postgres", { label: "restore test" }],
+    );
+    expect(restored.status).toBe(200);
+    expect(restored.body.lastBackup).toEqual(recorded.body.lastBackup);
+    expect(restored.body.lastRestore).toMatchObject({
+      label: "restore test",
+      metadata: [],
+    });
+
+    const listed = await graphQuery(baseUrl, ["PublicGraph", "backups", "list"]);
+    expect(listed.status).toBe(200);
+    expect(listed.body).toEqual([restored.body]);
+
+    const single = await graphQuery(baseUrl, ["PublicGraph", "backups", "get"], ["postgres"]);
+    expect(single.status).toBe(200);
+    expect(single.body).toEqual(restored.body);
+
+    const missing = await graphQuery(baseUrl, ["PublicGraph", "backups", "get"], ["ghost"]);
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({
+      error: 'backup state for service "ghost" not found',
+    });
+
+    const invalidService = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "backups", "recordBackup"],
+      ["bad name", {}],
+    );
+    expect(invalidService.status).toBe(400);
+
+    const invalidSnapshot = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "backups", "recordBackup"],
+      [
+        "postgres",
+        {
+          metadata: [
+            { name: "x", value: "1" },
+            { name: "x", value: "2" },
+          ],
+        },
+      ],
+    );
+    expect(invalidSnapshot.status).toBe(400);
+  });
+
+  it("exposes and clears the persisted next scheduled run without auth", async () => {
+    const { baseUrl, schedule } = await startGraphServer();
+
+    const initial = await graphQuery(baseUrl, ["PublicGraph", "schedule", "get"]);
+    expect(initial.status).toBe(200);
+    expect(initial.body).toEqual({ nextRun: null });
+
+    schedule.setPending("550e8400-e29b-41d4-a716-446655440000", {
+      at: "2026-03-01T00:00:00Z",
+      reason: "nightly",
+    });
+    await expect(
+      schedule.commitPending("550e8400-e29b-41d4-a716-446655440000"),
+    ).resolves.toMatchObject({ reason: "nightly" });
+
+    const current = await graphQuery(baseUrl, ["PublicGraph", "schedule", "get"]);
+    expect(current.status).toBe(200);
+    expect(current.body).toEqual({
+      nextRun: {
+        at: "2026-03-01T00:00:00.000Z",
+        reason: "nightly",
+        declaredByRunId: "550e8400-e29b-41d4-a716-446655440000",
+        declaredAt: expect.any(String),
+      },
+    });
+
+    const cleared = await graphMutation(baseUrl, ["PublicGraph", "schedule", "clear"]);
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).toEqual({ nextRun: null });
+    const after = await graphQuery(baseUrl, ["PublicGraph", "schedule", "get"]);
+    expect(after.body).toEqual({ nextRun: null });
   });
 
   it("maps validation and not-found errors to 400/404 JSON errors", async () => {

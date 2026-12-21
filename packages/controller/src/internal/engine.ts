@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { createEngine, parse, type TEngine } from "@dldc/ts-api/server";
 import { fileURLToPath } from "node:url";
 import type { Graph } from "@dldc/deployer-api";
+import type { BackupStore } from "../backup/store.ts";
 import type { DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
+import type { ScheduleStore } from "../schedule/store.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
 import { createResolvers, type DeployerGraph } from "./resolvers.ts";
@@ -37,12 +39,24 @@ export function createDeployerEngine(
   networks: NetworkManager,
   images: ImageManager,
   dockerAuth: DockerAuthStore,
+  backups: BackupStore,
+  schedule: ScheduleStore,
 ): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
     graph,
     entries: ["Graph"],
-    resolvers: createResolvers(graph, services, secrets, obsolete, networks, images, dockerAuth),
+    resolvers: createResolvers(
+      graph,
+      services,
+      secrets,
+      obsolete,
+      networks,
+      images,
+      dockerAuth,
+      backups,
+      schedule,
+    ),
   });
 
   return { graph, engine };
