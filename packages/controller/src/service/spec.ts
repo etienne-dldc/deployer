@@ -48,6 +48,11 @@ export interface SwarmSpecOptions {
   managedFilesDirectory?: string;
   /** Explicit host mount sources keyed by target (overrides path derivation). */
   fileMounts?: readonly ServiceFileMount[];
+  /**
+   * Map live Swarm network attachment targets (network IDs) to canonical
+   * network names. Used by `fromSwarm`; unknown targets are preserved as-is.
+   */
+  networkNames?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -178,10 +183,11 @@ export function fromSwarm(spec: ServiceSpec, options: SwarmSpecOptions = {}): Se
   }
 
   if (taskSpec.Networks !== undefined && taskSpec.Networks.length > 0) {
+    const networkNames = options.networkNames;
     const networks = taskSpec.Networks.filter(
       (network): network is NetworkAttachmentConfig & { Target: string } =>
         typeof network.Target === "string" && network.Target !== "",
-    ).map(fromNetworkAttachment);
+    ).map((network) => fromNetworkAttachment(network, networkNames));
     if (networks.length > 0) config.networks = networks;
   }
 
@@ -282,9 +288,14 @@ function toNetworkAttachment(network: ServiceNetwork): NetworkAttachmentConfig {
 
 function fromNetworkAttachment(
   network: NetworkAttachmentConfig & { Target: string },
+  networkNames: Readonly<Record<string, string>> | undefined,
 ): ServiceNetwork {
+  const mapped =
+    networkNames !== undefined && Object.hasOwn(networkNames, network.Target)
+      ? networkNames[network.Target]
+      : undefined;
   return {
-    name: network.Target,
+    name: typeof mapped === "string" && mapped !== "" ? mapped : network.Target,
     ...(network.Aliases !== undefined && network.Aliases.length > 0
       ? { aliases: [...network.Aliases] }
       : {}),

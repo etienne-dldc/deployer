@@ -56,6 +56,61 @@ export function createServiceManager(
 ): ServiceManager {
   const files = new ServiceFileStore(rootDir);
   const ensuredBindSources = new Set<string>();
+  const networkNameById = new Map<string, string>();
+  const knownNetworkNames = new Set<string>();
+  const checkedNetworkTargets = new Set<string>();
+  let networksLoaded = false;
+
+  /**
+   * Swarm inspect reports attached network IDs in `TaskTemplate.Networks`.
+   * Resolve them to names through one cached `listNetworks()` call so live
+   * configs compare cleanly with desired configs that declare names.
+   */
+  async function resolveNetworkNames(
+    specs: readonly Docker.ServiceSpec[],
+  ): Promise<Record<string, string>> {
+    const targets = new Set<string>();
+    for (const spec of specs) {
+      for (const network of spec.TaskTemplate?.Networks ?? []) {
+        if (typeof network.Target === "string" && network.Target !== "") {
+          targets.add(network.Target);
+        }
+      }
+    }
+    if (targets.size === 0) return {};
+
+    const needsRefresh =
+      !networksLoaded || [...targets].some((target) => !checkedNetworkTargets.has(target));
+    if (needsRefresh) {
+      const networks = await docker.listNetworks();
+      networksLoaded = true;
+      networkNameById.clear();
+      knownNetworkNames.clear();
+      for (const network of networks) {
+        if (
+          typeof network.Id !== "string" ||
+          network.Id === "" ||
+          typeof network.Name !== "string" ||
+          network.Name === ""
+        ) {
+          continue;
+        }
+        networkNameById.set(network.Id, network.Name);
+        knownNetworkNames.add(network.Name);
+      }
+      for (const target of targets) checkedNetworkTargets.add(target);
+    }
+
+    const resolved: Record<string, string> = {};
+    for (const target of targets) {
+      // A target that is already a valid network name stays as-is; otherwise
+      // map a known network ID to its name. Unknown IDs are left untouched.
+      if (knownNetworkNames.has(target)) continue;
+      const name = networkNameById.get(target);
+      if (name !== undefined) resolved[target] = name;
+    }
+    return resolved;
+  }
 
   async function ensureBindMountSources(config: ServiceConfig): Promise<void> {
     const sources = bindMountSources(config);
@@ -107,12 +162,20 @@ export function createServiceManager(
     }
   }
 
-  async function configFromLive(name: string, spec: Docker.ServiceSpec): Promise<ServiceConfig> {
+  async function configFromLive(
+    name: string,
+    spec: Docker.ServiceSpec,
+    networkNames?: Readonly<Record<string, string>>,
+  ): Promise<ServiceConfig> {
+    const resolvedNetworks = networkNames ?? (await resolveNetworkNames([spec]));
     if (name === "") {
-      return fromSwarm(spec);
+      return fromSwarm(spec, { networkNames: resolvedNetworks });
     }
     const filesDirectory = files.filesDirectory(name);
-    const baseConfig = fromSwarm(spec, { managedFilesDirectory: filesDirectory });
+    const baseConfig = fromSwarm(spec, {
+      managedFilesDirectory: filesDirectory,
+      networkNames: resolvedNetworks,
+    });
     return files.mergeConfig(name, baseConfig);
   }
 
@@ -144,13 +207,17 @@ export function createServiceManager(
 
     async list() {
       const services = await docker.listServices();
+      const specs = services
+        .map((service) => service.Spec)
+        .filter((spec): spec is Docker.ServiceSpec => spec !== undefined);
+      const networkNames = await resolveNetworkNames(specs);
       const states: ServiceState[] = [];
       for (const service of services) {
         if (service.Spec === undefined) continue;
         const name = service.Spec.Name ?? "";
         states.push({
           name,
-          config: await configFromLive(name, service.Spec as Docker.ServiceSpec),
+          config: await configFromLive(name, service.Spec as Docker.ServiceSpec, networkNames),
           version: service.Version?.Index ?? 0,
         });
       }

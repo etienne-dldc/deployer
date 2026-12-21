@@ -384,6 +384,40 @@ describe("fromSwarm", () => {
     });
   });
 
+  it("maps network IDs to names when given a mapping and preserves unknown IDs", () => {
+    const live = {
+      TaskTemplate: {
+        ContainerSpec: { Image: "caddy" },
+        Networks: [
+          { Target: "va7vm7hc76x9od0gm8lqk78be", Aliases: ["caddy", "www"] },
+          { Target: "lppoowsn9v6cqotapfx83ibgs" },
+          { Target: "unknown-network-id", Aliases: ["legacy"] },
+        ],
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+
+    expect(
+      fromSwarm(live, {
+        networkNames: {
+          va7vm7hc76x9od0gm8lqk78be: "apps",
+          lppoowsn9v6cqotapfx83ibgs: "deployer-api",
+        },
+      }).networks,
+    ).toEqual([
+      { name: "apps", aliases: ["caddy", "www"] },
+      { name: "deployer-api" },
+      { name: "unknown-network-id", aliases: ["legacy"] },
+    ]);
+
+    // Without a mapping the synchronous default preserves raw targets.
+    expect(fromSwarm(live).networks).toEqual([
+      { name: "va7vm7hc76x9od0gm8lqk78be", aliases: ["caddy", "www"] },
+      { name: "lppoowsn9v6cqotapfx83ibgs" },
+      { name: "unknown-network-id", aliases: ["legacy"] },
+    ]);
+  });
+
   it("absorbs Docker's default 5s restart delay for implicit and explicit conditions", () => {
     expect(
       fromSwarm({

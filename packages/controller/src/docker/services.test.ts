@@ -28,6 +28,7 @@ interface FakeOptions {
   remove?: () => unknown;
   create?: () => unknown;
   listServices?: () => unknown[];
+  listNetworks?: () => unknown[];
   tasks?: unknown[];
   onCreate?: (options: unknown, auth?: unknown) => unknown;
   onUpdate?: (options: unknown, auth?: unknown) => unknown;
@@ -80,6 +81,7 @@ function fakeDocker(options: FakeOptions = {}): Docker {
       };
     },
     listServices: async () => options.listServices?.() ?? [],
+    listNetworks: async () => options.listNetworks?.() ?? [],
     listTasks: async () => options.tasks ?? [],
     getContainer: (containerId: string) => ({
       exec: async (execOptions: unknown) => {
@@ -180,6 +182,110 @@ describe("createServiceManager", () => {
       },
     ]);
     await expect(stat(join(rootDir, "services"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("canonicalizes live Swarm network IDs to names and preserves aliases and unknown IDs", async () => {
+    const APPS_ID = "va7vm7hc76x9od0gm8lqk78be";
+    const DEPLOYER_API_ID = "lppoowsn9v6cqotapfx83ibgs";
+    let listNetworksCalls = 0;
+    const spec = {
+      TaskTemplate: {
+        ContainerSpec: { Image: "caddy" },
+        Networks: [
+          { Target: APPS_ID, Aliases: ["caddy", "www"] },
+          { Target: DEPLOYER_API_ID },
+          { Target: "unknown-network-id", Aliases: ["legacy"] },
+        ],
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    const manager = createServiceManager(
+      fakeDocker({
+        listNetworks: () => {
+          listNetworksCalls += 1;
+          return [
+            { Id: APPS_ID, Name: "apps" },
+            { Id: DEPLOYER_API_ID, Name: "deployer-api" },
+            { Id: "unrelated-id", Name: "unrelated" },
+          ];
+        },
+        inspect: () => ({ Spec: spec, Version: { Index: 7 } }),
+        listServices: () => [
+          { Spec: { Name: "caddy", ...spec }, Version: { Index: 7 } },
+          { Spec: { Name: "other", ...spec }, Version: { Index: 2 } },
+        ],
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    const expectedConfig: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      networks: [
+        { name: "apps", aliases: ["caddy", "www"] },
+        { name: "deployer-api" },
+        { name: "unknown-network-id", aliases: ["legacy"] },
+      ],
+    };
+    // Listing many services resolves all network IDs with one Docker call.
+    await expect(manager.list()).resolves.toEqual([
+      { name: "caddy", config: expectedConfig, version: 7 },
+      { name: "other", config: expectedConfig, version: 2 },
+    ]);
+    expect(listNetworksCalls).toBe(1);
+
+    // Inspecting and re-inspecting reuse the cached network mapping, even
+    // when an unknown ID is present.
+    await expect(manager.inspect("caddy")).resolves.toEqual({
+      name: "caddy",
+      config: expectedConfig,
+      version: 7,
+    });
+    await expect(manager.inspect("caddy")).resolves.toEqual({
+      name: "caddy",
+      config: expectedConfig,
+      version: 7,
+    });
+    expect(listNetworksCalls).toBe(1);
+  });
+
+  it("refreshes the network mapping when a new target appears", async () => {
+    const FIRST_ID = "va7vm7hc76x9od0gm8lqk78be";
+    const SECOND_ID = "new-network-id";
+    let listNetworksCalls = 0;
+    let networks: { Id: string; Name: string }[] = [{ Id: FIRST_ID, Name: "apps" }];
+    const specFor = (target: string) => ({
+      TaskTemplate: {
+        ContainerSpec: { Image: "nginx" },
+        Networks: [{ Target: target }],
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    });
+    let currentSpec = specFor(FIRST_ID);
+    const manager = createServiceManager(
+      fakeDocker({
+        listNetworks: () => {
+          listNetworksCalls += 1;
+          return networks;
+        },
+        inspect: () => ({ Spec: currentSpec, Version: { Index: 4 } }),
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.inspect("web")).resolves.toMatchObject({
+      config: { networks: [{ name: "apps" }] },
+    });
+    expect(listNetworksCalls).toBe(1);
+
+    networks = [...networks, { Id: SECOND_ID, Name: "internal" }];
+    currentSpec = specFor(SECOND_ID);
+    await expect(manager.inspect("web")).resolves.toMatchObject({
+      config: { networks: [{ name: "internal" }] },
+    });
+    expect(listNetworksCalls).toBe(2);
   });
 
   it("merges stored files and reload into inspected and listed configs", async () => {
@@ -669,6 +775,103 @@ describe("createServiceManager", () => {
     await expect(store.read("caddy")).resolves.toEqual({
       files: [{ target, content: "new config\n", mode: 0o600 }],
       reload: ["caddy", "reload"],
+    });
+  });
+
+  it("hot-reloads a file-only caddy change with realistic inspected network IDs and restart defaults", async () => {
+    const APPS_ID = "va7vm7hc76x9od0gm8lqk78be";
+    const DEPLOYER_API_ID = "lppoowsn9v6cqotapfx83ibgs";
+    const target = "/etc/caddy/Caddyfile";
+    const reload = ["caddy", "reload", "--config", target, "--adapter", "caddyfile"];
+    const initial: ServiceConfig = {
+      image: "ghcr.io/etienne-dldc/caddy-image:latest",
+      replicas: 1,
+      command: ["run", "--config", target, "--adapter", "caddyfile"],
+      ports: [{ target: 80, published: 80 }],
+      networks: [{ name: "apps" }, { name: "deployer-api", aliases: ["caddy"] }],
+      mounts: [{ type: "bind", source: "/data/caddy/data", target: "/data" }],
+      files: [{ target, content: 'example.com { respond "old" }\n' }],
+      reload,
+      stopGracePeriodMs: 30_000,
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("caddy", initial.files, initial.reload);
+    const generated = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+    // Mimic Docker inspect: network names are resolved to IDs, aliases stay,
+    // and Docker fills its default restart/update/rollback policies.
+    const liveSpec: Docker.ServiceSpec = {
+      ...generated,
+      TaskTemplate: {
+        ...generated.TaskTemplate,
+        Networks: [{ Target: APPS_ID }, { Target: DEPLOYER_API_ID, Aliases: ["caddy"] }],
+        RestartPolicy: { Condition: "any", Delay: 5_000_000_000, MaxAttempts: 0 },
+      },
+      UpdateConfig: {
+        Parallelism: 1,
+        Delay: 5_000_000_000,
+        FailureAction: "pause",
+        Monitor: 5_000_000_000,
+        MaxFailureRatio: 0,
+        Order: "stop-first",
+      },
+      RollbackConfig: {
+        Parallelism: 1,
+        Delay: 5_000_000_000,
+        FailureAction: "pause",
+        Monitor: 5_000_000_000,
+        MaxFailureRatio: 0,
+        Order: "stop-first",
+      },
+    };
+
+    let listNetworksCalls = 0;
+    let updates = 0;
+    const execCalls: { containerId: string; options: unknown }[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        listNetworks: () => {
+          listNetworksCalls += 1;
+          return [
+            { Id: APPS_ID, Name: "apps" },
+            { Id: DEPLOYER_API_ID, Name: "deployer-api" },
+          ];
+        },
+        inspect: () => ({ Spec: liveSpec, Version: { Index: 5 } }),
+        onUpdate: () => {
+          updates += 1;
+        },
+        tasks: [runningTask("container-1")],
+        onExec: (containerId, options) => {
+          execCalls.push({ containerId, options });
+        },
+        exec: () => ({ exitCode: 0, output: "reloaded\n" }),
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.inspect("caddy")).resolves.toMatchObject({
+      config: {
+        networks: [{ name: "apps" }, { name: "deployer-api", aliases: ["caddy"] }],
+        files: initial.files,
+        reload,
+      },
+      version: 5,
+    });
+
+    const contentChanged: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: 'example.com { respond "new" }\n' }],
+    };
+    await expect(manager.update("caddy", contentChanged, 5)).resolves.toEqual({ version: 5 });
+    expect(updates).toBe(0);
+    expect(execCalls).toEqual([
+      { containerId: "container-1", options: expect.objectContaining({ Cmd: reload }) },
+    ]);
+    expect(listNetworksCalls).toBe(1);
+    await expect(store.read("caddy")).resolves.toEqual({
+      files: contentChanged.files,
+      reload,
     });
   });
 
