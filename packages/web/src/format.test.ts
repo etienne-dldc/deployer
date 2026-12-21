@@ -10,6 +10,7 @@ import {
   filterServices,
   formatRunTimestamp,
   matchesQuery,
+  parseSecretKey,
   pluralize,
   secretStatusLabel,
   secretTypeLabel,
@@ -112,6 +113,14 @@ describe("format helpers", () => {
 
     expect(filterSecrets(view, "legacy").undeclared).toEqual(["old/LEGACY"]);
     expect(filterSecrets(view, "legacy").groups).toEqual([]);
+  });
+
+  it("parses undeclared stored value keys into group and variable names", () => {
+    expect(parseSecretKey("old/LEGACY")).toEqual({ group: "old", name: "LEGACY" });
+    expect(parseSecretKey("app/NESTED_NAME")).toEqual({ group: "app", name: "NESTED_NAME" });
+    expect(parseSecretKey("missing-slash")).toBeNull();
+    expect(parseSecretKey("/NAME")).toBeNull();
+    expect(parseSecretKey("group/")).toBeNull();
   });
 
   it("summarizes and labels secret views", () => {

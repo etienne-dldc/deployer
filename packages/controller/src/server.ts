@@ -215,6 +215,15 @@ export function createApp(
     );
   });
 
+  app.delete("/api/secrets/undeclared/:group/:name", async (context) => {
+    if (!authorized(context)) {
+      return context.json({ error: "unauthorized" }, 401);
+    }
+    return context.json(
+      await secrets.deleteUndeclaredValue(context.req.param("group"), context.req.param("name")),
+    );
+  });
+
   app.post("/api/secrets/:group/:name/generate", async (context) => {
     if (!authorized(context)) {
       return context.json({ error: "unauthorized" }, 401);

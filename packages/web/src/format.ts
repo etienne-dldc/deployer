@@ -194,6 +194,12 @@ export function summarizeSecrets(view: PublicSecretsView) {
   };
 }
 
+export function parseSecretKey(key: string): { group: string; name: string } | null {
+  const separator = key.indexOf("/");
+  if (separator <= 0 || separator === key.length - 1) return null;
+  return { group: key.slice(0, separator), name: key.slice(separator + 1) };
+}
+
 export function backupFileName(): string {
   return "deployer-secrets-backup.json";
 }

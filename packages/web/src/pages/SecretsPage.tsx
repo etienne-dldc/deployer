@@ -27,6 +27,7 @@ import { SetValueDialog } from "../components/SetValueDialog.tsx";
 import {
   backupFileName,
   filterSecrets,
+  parseSecretKey,
   pluralize,
   secretTypeLabel,
   summarizeSecrets,
@@ -36,6 +37,7 @@ import { styles } from "../ui.ts";
 type ConfirmAction =
   | { kind: "backup" }
   | { kind: "clear"; group: string; variable: PublicSecretVariable }
+  | { kind: "deleteUndeclared"; group: string; name: string }
   | { kind: "generate"; group: string; variable: PublicSecretVariable };
 
 interface EditingState {
@@ -84,6 +86,14 @@ export function SecretsPage() {
     },
   });
 
+  const deleteUndeclaredMutation = useMutation({
+    mutationFn: (input: { group: string; name: string }) =>
+      executeMutation(publicGraph.secrets.deleteUndeclaredValue(input.group, input.name)),
+    onSuccess: async () => {
+      await invalidateSecrets();
+    },
+  });
+
   const generateValueMutation = useMutation({
     mutationFn: (input: { group: string; name: string }) =>
       executeMutation(publicGraph.secrets.generateValue(input.group, input.name)),
@@ -108,9 +118,11 @@ export function SecretsPage() {
       ? backupMutation.isPending
       : confirmAction?.kind === "clear"
         ? deleteValueMutation.isPending
-        : confirmAction?.kind === "generate"
-          ? generateValueMutation.isPending
-          : false;
+        : confirmAction?.kind === "deleteUndeclared"
+          ? deleteUndeclaredMutation.isPending
+          : confirmAction?.kind === "generate"
+            ? generateValueMutation.isPending
+            : false;
 
   const view = secretsQuery.data;
   const filtered = view === undefined ? null : filterSecrets(view, query);
@@ -161,6 +173,13 @@ export function SecretsPage() {
         });
         setConfirmAction(null);
         setFeedback(`Cleared the stored value for ${action.group}/${action.variable.name}.`);
+      } else if (action.kind === "deleteUndeclared") {
+        await deleteUndeclaredMutation.mutateAsync({
+          group: action.group,
+          name: action.name,
+        });
+        setConfirmAction(null);
+        setFeedback(`Deleted undeclared stored value ${action.group}/${action.name}.`);
       } else {
         await generateValueMutation.mutateAsync({
           group: action.group,
@@ -352,11 +371,32 @@ export function SecretsPage() {
                       declared again.
                     </p>
                     <ul {...stylex.props(styles.variableList)}>
-                      {filtered.undeclared.map((name) => (
-                        <li key={name} {...stylex.props(styles.variableItem)}>
-                          <code {...stylex.props(styles.code)}>{name}</code>
-                        </li>
-                      ))}
+                      {filtered.undeclared.map((name) => {
+                        const parsed = parseSecretKey(name);
+                        return (
+                          <li key={name} {...stylex.props(styles.variableItem)}>
+                            <div {...stylex.props(styles.variableHeader)}>
+                              <code {...stylex.props(styles.code)}>{name}</code>
+                              {parsed === null ? null : (
+                                <Button
+                                  label={`Delete undeclared stored value ${name}`}
+                                  variant="destructive"
+                                  size="sm"
+                                  onClick={() =>
+                                    openConfirm({
+                                      kind: "deleteUndeclared",
+                                      group: parsed.group,
+                                      name: parsed.name,
+                                    })
+                                  }
+                                >
+                                  Delete
+                                </Button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </Card>
                 </section>
@@ -614,6 +654,16 @@ function confirmDialogCopy(
         "This removes the stored value while keeping the declaration metadata. The variable will fall back to its default or become missing.",
       confirmLabel: "Clear value",
       pendingLabel: "Clearing…",
+      tone: "destructive",
+    };
+  }
+  if (action.kind === "deleteUndeclared") {
+    return {
+      title: `Delete undeclared value ${action.group}/${action.name}?`,
+      description:
+        "This permanently removes the undeclared stored value from its group env file. Declared secrets and other stored values are unaffected.",
+      confirmLabel: "Delete value",
+      pendingLabel: "Deleting…",
       tone: "destructive",
     };
   }

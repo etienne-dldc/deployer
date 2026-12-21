@@ -26,6 +26,12 @@ export interface SecretsView {
   undeclared: string[];
 }
 
+export interface SecretUndeclaredDeleteResult {
+  group: string;
+  name: string;
+  deleted: boolean;
+}
+
 export function buildVariableView(
   name: string,
   declaration: NormalizedSecretDeclaration,

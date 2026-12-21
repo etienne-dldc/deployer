@@ -166,6 +166,20 @@ describe("executeQuery / executeMutation", () => {
     expect(JSON.parse(request.init?.body as string)).toEqual(["old-site"]);
   });
 
+  it("POSTs undeclared stored value deletion through the public graph", async () => {
+    const result = { group: "legacy", name: "OLD", deleted: true };
+    const { requests } = mockFetch(() => jsonResponse(result));
+
+    await expect(
+      executeMutation(graph.PublicGraph.secrets.deleteUndeclaredValue("legacy", "OLD")),
+    ).resolves.toEqual(result);
+
+    const request = requests[0]!;
+    expect(request.url.pathname).toBe("/api/graph/PublicGraph.secrets.deleteUndeclaredValue");
+    expect(request.init?.method).toBe("POST");
+    expect(JSON.parse(request.init?.body as string)).toEqual(["legacy", "OLD"]);
+  });
+
   it("normalizes HTTP errors into ApiError with the extracted status", async () => {
     mockFetch(() => jsonResponse({ error: 'service "ghost" not found' }, 404));
 

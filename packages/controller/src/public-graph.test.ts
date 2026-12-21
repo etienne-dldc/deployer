@@ -462,6 +462,74 @@ describe("/api/graph/* web transport", () => {
     });
   });
 
+  it("deletes undeclared stored values through the public graph", async () => {
+    const { baseUrl, secrets } = await startGraphServer({
+      declarations: {
+        app: { DECLARED: { secret: false, required: false } },
+        legacy: {
+          DECLARED: { secret: false, required: false },
+          OLD: { secret: false, required: false },
+        },
+      },
+    });
+    await secrets.setValue("app", "DECLARED", "declared-app");
+    await secrets.setValue("legacy", "DECLARED", "declared-legacy");
+    await secrets.setValue("legacy", "OLD", "undeclared-value");
+    await secrets.ensure({
+      app: { DECLARED: { secret: false, required: false } },
+      legacy: { DECLARED: { secret: false, required: false } },
+    });
+
+    const initial = await graphQuery(baseUrl, ["PublicGraph", "secrets", "view"]);
+    expect(initial.body.undeclared).toEqual(["legacy/OLD"]);
+
+    const deleted = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "secrets", "deleteUndeclaredValue"],
+      ["legacy", "OLD"],
+    );
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toEqual({ group: "legacy", name: "OLD", deleted: true });
+    expect(JSON.stringify(deleted.body)).not.toContain("undeclared-value");
+
+    const after = await graphQuery(baseUrl, ["PublicGraph", "secrets", "view"]);
+    expect(after.body.undeclared).toEqual([]);
+    expect(
+      after.body.groups
+        .find((group: { name: string }) => group.name === "legacy")
+        .variables.find((variable: { name: string }) => variable.name === "DECLARED"),
+    ).toMatchObject({ status: "set" });
+    await expect(secrets.backup()).resolves.toEqual({
+      version: 1,
+      groups: {
+        app: { DECLARED: "declared-app" },
+        legacy: { DECLARED: "declared-legacy" },
+      },
+    });
+
+    const declared = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "secrets", "deleteUndeclaredValue"],
+      ["legacy", "DECLARED"],
+    );
+    expect(declared.status).toBe(400);
+    expect(declared.body).toMatchObject({ error: expect.stringMatching(/declared/) });
+
+    const missing = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "secrets", "deleteUndeclaredValue"],
+      ["legacy", "OLD"],
+    );
+    expect(missing.status).toBe(404);
+
+    const invalid = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "secrets", "deleteUndeclaredValue"],
+      ["../escape", "OLD"],
+    );
+    expect(invalid.status).toBe(400);
+  });
+
   it("backs up canonical pretty JSON and restores from backup text", async () => {
     const source = await startGraphServer({
       declarations: {

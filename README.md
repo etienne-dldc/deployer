@@ -146,6 +146,12 @@ never performs backups or restores itself. Packages and operators can also
 record completed work through `ctx.backup`, the REST endpoints or
 `deployer-state`.
 
+The **Secrets** page lists declared groups with set/generate/clear actions plus
+backup/restore, and an **Undeclared stored values** section. Each undeclared
+value has a confirm-guarded **Delete** action that permanently removes that
+stored value through `secrets.deleteUndeclaredValue`; declared values and their
+declarations cannot be removed through that action.
+
 ```sh
 # terminal 1: controller on http://127.0.0.1:8787
 DEPLOYER_TOKEN=dev pnpm dev
@@ -241,6 +247,7 @@ run id, invalid backup metadata or an invalid schedule) are
 | `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
 | `secrets.setValue(group, name, value)` / `deleteValue` / `generateValue` | Same behavior as the matching REST secret routes. |
+| `secrets.deleteUndeclaredValue(group, name)` | Permanently delete one stored value that is not declared, same as `DELETE /api/secrets/undeclared/:group/:name`. |
 | `secrets.setGroup(group, [{ name, value }])` | Atomic multi-value write (an array because ts-api has no index-signature mapping). |
 | `secrets.backup` | Canonical pretty-printed plaintext JSON backup text. |
 | `secrets.restore(jsonText)` | Validate and merge backup text; returns `{ restored, view }`. |
@@ -681,7 +688,8 @@ unknown groups or names on the editing routes are `404`, each with
 | `GET` | `/api/secrets/backup` | Versioned plaintext backup of every stored value, including undeclared values. |
 | `POST` | `/api/secrets/restore` | Validate and merge a versioned backup into the store; returns `{ restored, view }`. |
 | `PUT` | `/api/secrets/:group/:name` | Set one value; body `{"value":"…"}`. Validates and stores the value, returns the variable view. |
-| `DELETE` | `/api/secrets/:group/:name` | Clear the stored value (declaration metadata stays); returns the variable view, falling back to a default if declared. |
+| `DELETE` | `/api/secrets/:group/:name` | Clear the stored value of a declared variable (declaration metadata stays); returns the variable view, falling back to a default if declared. |
+| `DELETE` | `/api/secrets/undeclared/:group/:name` | Permanently delete one stored value that is not currently declared; returns `{"group":"…","name":"…","deleted":true}`. Declared names are rejected with `400` and missing stored values with `404`. |
 | `POST` | `/api/secrets/:group/:name/generate` | Replace a value with a fresh generated one; `400` unless declared with `generate: true`. |
 | `PUT` | `/api/secrets/:group` | Set many values atomically; body `{"values":{"NAME":"…"}}`. Every name and value is validated before anything is written. |
 
@@ -704,8 +712,9 @@ ssh root@<host> deployer-secrets delete caddy OVH_APPLICATION_KEY
 secret values do not appear in shell history or process arguments. `list`
 prints grouped statuses, missing required names and undeclared stored values
 (`--json` prints the raw `GET /api/secrets` response). `generate` refreshes a
-declaration with `generate: true`, and `delete` clears a stored value so its
-declaration/default remain.
+declaration with `generate: true`, and `delete` clears a declared stored value
+so its declaration/default remain; undeclared stored values can be permanently
+deleted from the web UI or with `DELETE /api/secrets/undeclared/:group/:name`.
 
 `DEPLOYER_URL` overrides the controller URL and `DEPLOYER_TOKEN_FILE` overrides
 the token path (for example when running `node scripts/secrets-cli.mjs` from a

@@ -91,6 +91,7 @@ describe("/api/secrets", () => {
       },
       { path: "/api/secrets/caddy/KEY", method: "PUT", body: '{"value":"x"}' },
       { path: "/api/secrets/caddy/KEY", method: "DELETE" },
+      { path: "/api/secrets/undeclared/legacy/OLD", method: "DELETE" },
       { path: "/api/secrets/caddy/KEY/generate", method: "POST" },
       { path: "/api/secrets/caddy", method: "PUT", body: '{"values":{"KEY":"x"}}' },
     ];
@@ -285,6 +286,81 @@ describe("/api/secrets", () => {
       body: JSON.stringify({ value: 4 }),
     });
     expect(nonStringValue.status).toBe(400);
+  });
+
+  it("permanently deletes undeclared stored values and validates targets", async () => {
+    const { baseUrl, secretsDir, store } = await setup();
+    await store.ensure({
+      app: { DECLARED: { secret: false, required: false } },
+      legacy: {
+        DECLARED: { secret: false, required: false },
+        OLD: { secret: false, required: false },
+        OTHER: { secret: false, required: false },
+      },
+    });
+    await store.setValue("app", "DECLARED", "declared-app");
+    await store.setValue("legacy", "DECLARED", "declared-legacy");
+    await store.setValue("legacy", "OLD", "undeclared-value");
+    await store.setValue("legacy", "OTHER", "other-value");
+    await store.ensure({
+      app: { DECLARED: { secret: false, required: false } },
+      legacy: { DECLARED: { secret: false, required: false } },
+    });
+
+    const deleted = await fetch(`${baseUrl}/api/secrets/undeclared/legacy/OLD`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(deleted.status).toBe(200);
+    const deletedText = await deleted.text();
+    expect(JSON.parse(deletedText)).toEqual({
+      group: "legacy",
+      name: "OLD",
+      deleted: true,
+    });
+    expect(deletedText).not.toContain("undeclared-value");
+
+    const viewResponse = await fetch(`${baseUrl}/api/secrets`, { headers: authHeaders });
+    const viewBody = (await viewResponse.json()) as { undeclared: string[] };
+    expect(viewBody.undeclared).toEqual(["legacy/OTHER"]);
+
+    const declaredAttempt = await fetch(`${baseUrl}/api/secrets/undeclared/legacy/DECLARED`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(declaredAttempt.status).toBe(400);
+    await expect(declaredAttempt.json()).resolves.toMatchObject({
+      error: expect.stringMatching(/declared/),
+    });
+
+    const missingValue = await fetch(`${baseUrl}/api/secrets/undeclared/legacy/OLD`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(missingValue.status).toBe(404);
+    const missingName = await fetch(`${baseUrl}/api/secrets/undeclared/legacy/MISSING`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(missingName.status).toBe(404);
+    const invalidName = await fetch(`${baseUrl}/api/secrets/undeclared/legacy/bad-name`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(invalidName.status).toBe(400);
+    const invalidGroup = await fetch(`${baseUrl}/api/secrets/undeclared/bad%20group/OLD`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(invalidGroup.status).toBe(400);
+
+    await expect(new SecretsStore(secretsDir).backup()).resolves.toEqual({
+      version: 1,
+      groups: {
+        app: { DECLARED: "declared-app" },
+        legacy: { DECLARED: "declared-legacy", OTHER: "other-value" },
+      },
+    });
   });
 
   it("handles bulk updates atomically and reloads from disk with a fresh store", async () => {

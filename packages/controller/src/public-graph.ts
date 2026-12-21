@@ -94,6 +94,9 @@ export function createPublicGraphEngine(
     mutationResolver(graph.PublicGraph.secrets.deleteValue, (_context, [group, name]) =>
       secrets.deleteValue(group, name),
     ),
+    mutationResolver(graph.PublicGraph.secrets.deleteUndeclaredValue, (_context, [group, name]) =>
+      secrets.deleteUndeclaredValue(group, name),
+    ),
     mutationResolver(graph.PublicGraph.secrets.generateValue, (_context, [group, name]) =>
       secrets.generateValue(group, name),
     ),

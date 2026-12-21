@@ -8,6 +8,8 @@ import type {
   SecretValues,
 } from "@dldc/deployer-sdk";
 import {
+  assertSafeGroupName,
+  assertSafeVariableName,
   generateSecretValue,
   isPlainRecord,
   isSafeGroupName,
@@ -35,6 +37,7 @@ import {
   buildVariableView,
   compareText,
   type SecretGroupView,
+  type SecretUndeclaredDeleteResult,
   type SecretVariableView,
   type SecretsView,
 } from "./view.ts";
@@ -91,6 +94,11 @@ export class SecretsStore {
 
   deleteValue(group: string, name: string): Promise<SecretVariableView> {
     return this.#exclusive(() => this.#deleteValue(group, name));
+  }
+
+  /** Permanently delete one stored value that is no longer declared. */
+  deleteUndeclaredValue(group: string, name: string): Promise<SecretUndeclaredDeleteResult> {
+    return this.#exclusive(() => this.#deleteUndeclaredValue(group, name));
   }
 
   generateValue(group: string, name: string): Promise<SecretVariableView> {
@@ -301,6 +309,25 @@ export class SecretsStore {
     groupValues.delete(name);
     await this.#writeGroupFile(group, buildEnvVariables(groupDeclarations, groupValues));
     return buildVariableView(name, declaration, undefined);
+  }
+
+  async #deleteUndeclaredValue(group: string, name: string): Promise<SecretUndeclaredDeleteResult> {
+    assertSafeGroupName(group);
+    assertSafeVariableName(group, name);
+    const declarations = await this.#readDeclarations();
+    const groupDeclarations = Object.hasOwn(declarations, group) ? declarations[group] : undefined;
+    if (groupDeclarations !== undefined && Object.hasOwn(groupDeclarations, name)) {
+      throw new SecretValidationError(
+        `secret "${group}/${name}" is declared; clear its stored value instead`,
+      );
+    }
+    const groupValues = await this.#readGroupValues(group);
+    if (!groupValues.has(name)) {
+      throw new SecretNotFoundError(`stored secret value "${group}/${name}" not found`);
+    }
+    groupValues.delete(name);
+    await this.#writeGroupFile(group, buildEnvVariables(groupDeclarations ?? {}, groupValues));
+    return { group, name, deleted: true };
   }
 
   async #generateValue(group: string, name: string): Promise<SecretVariableView> {

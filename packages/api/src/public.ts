@@ -120,6 +120,12 @@ export interface PublicSecretsView {
   undeclared: string[];
 }
 
+export interface PublicSecretUndeclaredDeleteResult {
+  group: string;
+  name: string;
+  deleted: boolean;
+}
+
 /** ts-api lacks index signatures, so bulk writes use an array of entries. */
 export interface PublicSecretValueInput {
   name: string;
@@ -156,8 +162,13 @@ export interface PublicGraph {
     view: () => QueryResult<PublicSecretsView>;
     /** Set one declared value and return the updated variable view. */
     setValue: (group: string, name: string, value: string) => MutationResult<PublicSecretVariable>;
-    /** Clear one stored value and return the updated variable view. */
+    /** Clear one declared stored value and return the updated variable view. */
     deleteValue: (group: string, name: string) => MutationResult<PublicSecretVariable>;
+    /** Permanently delete one stored value that is not currently declared. */
+    deleteUndeclaredValue: (
+      group: string,
+      name: string,
+    ) => MutationResult<PublicSecretUndeclaredDeleteResult>;
     /** Replace a value declared with `generate: true` and return the updated variable view. */
     generateValue: (group: string, name: string) => MutationResult<PublicSecretVariable>;
     /** Set several declared values atomically and return the updated group view. */

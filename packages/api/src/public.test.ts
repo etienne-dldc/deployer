@@ -25,6 +25,7 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.secrets.view).toBeDefined();
     expect(graph.PublicGraph.secrets.setValue).toBeDefined();
     expect(graph.PublicGraph.secrets.deleteValue).toBeDefined();
+    expect(graph.PublicGraph.secrets.deleteUndeclaredValue).toBeDefined();
     expect(graph.PublicGraph.secrets.generateValue).toBeDefined();
     expect(graph.PublicGraph.secrets.setGroup).toBeDefined();
     expect(graph.PublicGraph.secrets.backup).toBeDefined();
@@ -46,6 +47,7 @@ describe("PublicGraph", () => {
     expect(kindOf(["secrets", "view"])).toBe("query");
     expect(kindOf(["secrets", "setValue"])).toBe("mutation");
     expect(kindOf(["secrets", "deleteValue"])).toBe("mutation");
+    expect(kindOf(["secrets", "deleteUndeclaredValue"])).toBe("mutation");
     expect(kindOf(["secrets", "generateValue"])).toBe("mutation");
     expect(kindOf(["secrets", "setGroup"])).toBe("mutation");
     expect(kindOf(["secrets", "backup"])).toBe("query");
@@ -81,6 +83,7 @@ describe("PublicGraph", () => {
         "view",
         "setValue",
         "deleteValue",
+        "deleteUndeclaredValue",
         "generateValue",
         "setGroup",
         "backup",

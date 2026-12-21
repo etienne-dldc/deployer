@@ -405,6 +405,72 @@ describe("SecretsStore", () => {
     ).toMatchObject({ status: "set", value: regenerated.value });
   });
 
+  it("permanently deletes one undeclared stored value without touching declared values", async () => {
+    await store.ensure({
+      app: { DECLARED: { secret: false, required: false } },
+      legacy: {
+        DECLARED: { secret: false, required: false },
+        OLD: { description: "Old", secret: false, required: false },
+        OTHER: { secret: false, required: false },
+      },
+    });
+    await store.setValue("app", "DECLARED", "declared-app");
+    await store.setValue("legacy", "DECLARED", "declared-legacy");
+    await store.setValue("legacy", "OLD", "old-secret-value");
+    await store.setValue("legacy", "OTHER", "other-secret-value");
+    await store.ensure({
+      app: { DECLARED: { secret: false, required: false } },
+      legacy: { DECLARED: { secret: false, required: false } },
+    });
+    await expect(store.view()).resolves.toMatchObject({
+      undeclared: ["legacy/OLD", "legacy/OTHER"],
+    });
+
+    await expect(store.deleteUndeclaredValue("legacy", "OLD")).resolves.toEqual({
+      group: "legacy",
+      name: "OLD",
+      deleted: true,
+    });
+
+    const legacyEnv = await readFile(join(secretsDir, "legacy.env"), "utf8");
+    expect(legacyEnv).not.toContain("OLD=");
+    expect(legacyEnv).not.toContain("old-secret-value");
+    expect(legacyEnv).not.toContain("# @description Old");
+    expect(legacyEnv).toContain("DECLARED=declared-legacy");
+    expect(legacyEnv).toContain("OTHER=other-secret-value");
+
+    const reloaded = await new SecretsStore(secretsDir).view();
+    expect(reloaded.undeclared).toEqual(["legacy/OTHER"]);
+    expect(reloaded.groups.find((group) => group.name === "legacy")?.variables[0]).toMatchObject({
+      name: "DECLARED",
+      status: "set",
+      value: "declared-legacy",
+    });
+    await expect(new SecretsStore(secretsDir).backup()).resolves.toEqual({
+      version: 1,
+      groups: {
+        app: { DECLARED: "declared-app" },
+        legacy: { DECLARED: "declared-legacy", OTHER: "other-secret-value" },
+      },
+    });
+
+    await expect(store.deleteUndeclaredValue("legacy", "DECLARED")).rejects.toBeInstanceOf(
+      SecretValidationError,
+    );
+    await expect(store.deleteUndeclaredValue("legacy", "OLD")).rejects.toBeInstanceOf(
+      SecretNotFoundError,
+    );
+    await expect(store.deleteUndeclaredValue("legacy", "MISSING")).rejects.toBeInstanceOf(
+      SecretNotFoundError,
+    );
+    await expect(store.deleteUndeclaredValue("../escape", "OLD")).rejects.toBeInstanceOf(
+      SecretValidationError,
+    );
+    await expect(store.deleteUndeclaredValue("legacy", "bad-name")).rejects.toBeInstanceOf(
+      SecretValidationError,
+    );
+  });
+
   it("serializes concurrent updates without losing writes", async () => {
     const declarations: SecretDeclarations = {
       app: Object.fromEntries(
