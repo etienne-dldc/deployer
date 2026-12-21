@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-artifact",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Deploy package format: tar parsing, contract validation, and extraction",
   "license": "MIT",
