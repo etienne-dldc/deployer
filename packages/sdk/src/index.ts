@@ -19,6 +19,7 @@ export type {
   DeployScheduleApi,
   DeploySecretsApi,
   DeployServiceApi,
+  DeployStateApi,
   DeployWaitApi,
   NextRunInput,
   RegistryCredentials,
@@ -29,6 +30,8 @@ export type {
   SecretType,
   SecretValues,
   ServiceBackupState,
+  StateEntry,
+  StateValue,
 } from "./context.ts";
 
 export type {
@@ -50,6 +53,7 @@ export type {
   ServicePort,
   ServiceState,
   ServiceVersion,
+  StateEntryWire,
   UpdateConfig,
   WaitServiceOptions,
 } from "@dldc/deployer-api";

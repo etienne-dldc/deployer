@@ -71,6 +71,11 @@ describe("createHarness", () => {
           } as never;
         }
         if (path.join(".") === "Graph.schedule.current") return null as never;
+        if (path.join(".") === "Graph.state.get") return '{"enabled":true}' as never;
+        if (path.join(".") === "Graph.state.list") {
+          return [{ key: "alpha", json: "[1,2]" }] as never;
+        }
+        if (path.join(".") === "Graph.state.delete") return true as never;
         return null as never;
       },
     });
@@ -120,6 +125,15 @@ describe("createHarness", () => {
     ).resolves.toBeUndefined();
     await expect(harness.context.schedule.clearNextRun()).resolves.toBeUndefined();
 
+    await expect(harness.context.state.get("app", "feature")).resolves.toEqual({ enabled: true });
+    await expect(harness.context.state.list("app")).resolves.toEqual([
+      { key: "alpha", value: [1, 2] },
+    ]);
+    await expect(
+      harness.context.state.set("app", "feature", { enabled: true }),
+    ).resolves.toBeUndefined();
+    await expect(harness.context.state.delete("app", "feature")).resolves.toBe(true);
+
     expect(calls.slice(1)).toEqual([
       { path: ["Graph", "service", "inspect"], args: ["hello"] },
       { path: ["Graph", "service", "create"], args: ["hello", config] },
@@ -162,7 +176,44 @@ describe("createHarness", () => {
         args: [{ at: "2026-03-01T00:00:00Z", reason: "nightly" }],
       },
       { path: ["Graph", "schedule", "clearNextRun"], args: [] },
+      { path: ["Graph", "state", "get"], args: ["app", "feature"] },
+      { path: ["Graph", "state", "list"], args: ["app"] },
+      {
+        path: ["Graph", "state", "set"],
+        args: ["app", "feature", '{"enabled":true}'],
+      },
+      { path: ["Graph", "state", "delete"], args: ["app", "feature"] },
     ]);
+  });
+
+  it("validates generic state identifiers and JSON values before calling the graph", async () => {
+    const calls: Recorded[] = [];
+    const harness = await createHarness({
+      packageDir,
+      call: async (path, args) => {
+        calls.push({ path, args });
+        if (path.join(".") === "Graph.meta.run") return run as never;
+        return null as never;
+      },
+    });
+
+    await expect(harness.context.state.set("backup", "key", 1)).rejects.toThrow(/reserved/);
+    await expect(harness.context.state.get("schedule", "key")).rejects.toThrow(/reserved/);
+    await expect(harness.context.state.list("../escape")).rejects.toThrow(
+      /invalid state namespace/,
+    );
+    await expect(harness.context.state.set("app", "../escape", 1)).rejects.toThrow(
+      /invalid state key/,
+    );
+    await expect(harness.context.state.delete("app", "../escape")).rejects.toThrow(
+      /invalid state key/,
+    );
+    await expect(harness.context.state.set("app", "key", undefined)).rejects.toThrow(/JSON value/);
+    await expect(harness.context.state.set("app", "key", Number.NaN)).rejects.toThrow(
+      /finite JSON numbers/,
+    );
+
+    expect(calls.slice(1)).toEqual([]);
   });
 
   it("passes network options through", async () => {

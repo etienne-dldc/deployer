@@ -17,6 +17,7 @@ import { DeployRunStore } from "./pipeline/runs.ts";
 import { ScheduleStore } from "./schedule/store.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
+import { StateStore } from "./state/store.ts";
 import { createPublicGraphEngine } from "./public-graph.ts";
 import { createServer } from "./server.ts";
 
@@ -34,6 +35,7 @@ const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
 const backups = new BackupStore(config.rootDir);
 const schedule = new ScheduleStore(config.rootDir);
+const state = new StateStore(config.rootDir);
 const { engine } = createDeployerEngine(
   services,
   secrets,
@@ -43,6 +45,7 @@ const { engine } = createDeployerEngine(
   dockerAuth,
   backups,
   schedule,
+  state,
 );
 const tokens = new RunTokenStore();
 const repository = new DeployRepository(join(config.rootDir, "repo"));

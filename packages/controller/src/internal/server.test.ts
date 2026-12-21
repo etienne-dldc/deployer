@@ -20,6 +20,7 @@ import type { ServiceManager } from "../docker/services.ts";
 import { ScheduleStore } from "../schedule/store.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
+import { StateStore } from "../state/store.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -96,6 +97,7 @@ describe("internal socket", () => {
   let obsolete: ObsoleteStore;
   let backups: BackupStore;
   let schedule: ScheduleStore;
+  let state: StateStore;
   let networks: FakeNetworks;
   let images: FakeImages;
   let dockerAuth: DockerAuthStore;
@@ -111,6 +113,7 @@ describe("internal socket", () => {
     obsolete = new ObsoleteStore(directory);
     backups = new BackupStore(directory);
     schedule = new ScheduleStore(directory);
+    state = new StateStore(directory);
     networks = new FakeNetworks();
     images = new FakeImages();
     dockerAuth = createDockerAuthStore(join(directory, "docker-config.json"));
@@ -127,6 +130,7 @@ describe("internal socket", () => {
       dockerAuth,
       backups,
       schedule,
+      state,
     );
     server = await createInternalServer({ socketPath, tokens, engine });
   });
@@ -383,6 +387,58 @@ describe("internal socket", () => {
     expect(schedule.pending("run-1")).toBeNull();
   });
 
+  it("round-trips generic namespaced state through the graph", async () => {
+    await expect(executeQuery(q.Graph.state.get("app", "settings"), options)).resolves.toBeNull();
+    await expect(executeQuery(q.Graph.state.list("app"), options)).resolves.toEqual([]);
+
+    await expect(
+      executeQuery(q.Graph.state.set("app", "settings", '{"enabled":true}'), options),
+    ).resolves.toBeNull();
+    await expect(
+      executeQuery(q.Graph.state.set("other", "settings", '"different"'), options),
+    ).resolves.toBeNull();
+
+    await expect(executeQuery(q.Graph.state.get("app", "settings"), options)).resolves.toBe(
+      '{"enabled":true}',
+    );
+    await expect(executeQuery(q.Graph.state.list("app"), options)).resolves.toEqual([
+      { key: "settings", json: '{"enabled":true}' },
+    ]);
+    await expect(executeQuery(q.Graph.state.list("other"), options)).resolves.toEqual([
+      { key: "settings", json: '"different"' },
+    ]);
+
+    const fresh = await state.get("app", "settings");
+    expect(fresh).toEqual({ enabled: true });
+
+    await expect(executeQuery(q.Graph.state.set("app", "bad", "{"), options)).rejects.toThrow(
+      /valid JSON/,
+    );
+    await expect(executeQuery(q.Graph.state.set("backup", "key", "1"), options)).rejects.toThrow(
+      /reserved/,
+    );
+    await expect(executeQuery(q.Graph.state.set("schedule", "key", "1"), options)).rejects.toThrow(
+      /reserved/,
+    );
+    await expect(executeQuery(q.Graph.state.set("../escape", "key", "1"), options)).rejects.toThrow(
+      /invalid state namespace/,
+    );
+    await expect(executeQuery(q.Graph.state.get("app", "../escape"), options)).rejects.toThrow(
+      /invalid state key/,
+    );
+
+    await expect(executeQuery(q.Graph.state.delete("app", "settings"), options)).resolves.toBe(
+      true,
+    );
+    await expect(executeQuery(q.Graph.state.delete("app", "settings"), options)).resolves.toBe(
+      false,
+    );
+    await expect(executeQuery(q.Graph.state.get("app", "settings"), options)).resolves.toBeNull();
+    await expect(executeQuery(q.Graph.state.get("other", "settings"), options)).resolves.toBe(
+      '"different"',
+    );
+  });
+
   it("rejects a stale version", async () => {
     await executeQuery(q.Graph.service.create("hello", hello), options);
     await executeQuery(q.Graph.service.update("hello", hello, { version: 1 }), options);
@@ -428,6 +484,7 @@ describe("internal socket", () => {
       dockerAuth,
       backups,
       schedule,
+      state,
     );
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(

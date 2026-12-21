@@ -10,6 +10,7 @@ import type { ServiceManager } from "../docker/services.ts";
 import type { ScheduleStore } from "../schedule/store.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
+import { StateStore } from "../state/store.ts";
 import { createResolvers, type DeployerGraph } from "./resolvers.ts";
 
 /**
@@ -41,6 +42,7 @@ export function createDeployerEngine(
   dockerAuth: DockerAuthStore,
   backups: BackupStore,
   schedule: ScheduleStore,
+  state: StateStore = new StateStore(backups.rootDir),
 ): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
@@ -56,6 +58,7 @@ export function createDeployerEngine(
       dockerAuth,
       backups,
       schedule,
+      state,
     ),
   });
 

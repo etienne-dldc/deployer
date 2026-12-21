@@ -18,9 +18,18 @@ import type {
   ServiceBackupState,
   ServiceState,
   ServiceVersion,
+  StateEntry,
+  StateEntryWire,
+  StateValue,
   WaitServiceOptions,
 } from "@dldc/deployer-sdk";
 import { equal } from "./internal/equal.ts";
+import {
+  decodeStateValue,
+  encodeStateValue,
+  validateStateKey,
+  validateStateNamespace,
+} from "./state/validation.ts";
 
 /** A single Graph call; the harness binds it to the run's socket and token. */
 export type HarnessCall = <T>(path: string[], args: unknown[]) => Promise<T>;
@@ -95,6 +104,36 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     registry: {
       login: (serverAddress: string, credentials: RegistryCredentials) =>
         options.call<null>(["Graph", "registry", "login"], [serverAddress, credentials]),
+    },
+    state: {
+      async get<T = StateValue>(namespace: string, key: string): Promise<T | null> {
+        validateStateNamespace(namespace);
+        validateStateKey(key);
+        const json = await options.call<string | null>(["Graph", "state", "get"], [namespace, key]);
+        return json === null ? null : (decodeStateValue(json) as T);
+      },
+      async list<T = StateValue>(namespace: string): Promise<StateEntry<T>[]> {
+        validateStateNamespace(namespace);
+        const entries = await options.call<StateEntryWire[]>(
+          ["Graph", "state", "list"],
+          [namespace],
+        );
+        return entries.map((entry) => ({
+          key: entry.key,
+          value: decodeStateValue(entry.json) as T,
+        }));
+      },
+      async set<T = StateValue>(namespace: string, key: string, value: T): Promise<void> {
+        validateStateNamespace(namespace);
+        validateStateKey(key);
+        const json = encodeStateValue(value);
+        await options.call<null>(["Graph", "state", "set"], [namespace, key, json]);
+      },
+      async delete(namespace: string, key: string): Promise<boolean> {
+        validateStateNamespace(namespace);
+        validateStateKey(key);
+        return await options.call<boolean>(["Graph", "state", "delete"], [namespace, key]);
+      },
     },
     backup: {
       list: () => options.call<ServiceBackupState[]>(["Graph", "backup", "list"], []),

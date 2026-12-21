@@ -58,10 +58,11 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 ```
 
 `DeployContext` is the artifact's whole runtime: service calls, waits, logs,
-secrets, image resolution and private-registry login, backup/restore metadata
-(`backup`), the next scheduled run (`schedule`), `equal`, the run identity,
-`packageDir`, and asset access (`readAsset`, `readTextAsset`, `listAssets`,
-resolved against the package root so bundling never moves them).
+secrets, image resolution and private-registry login, generic namespaced JSON
+package state (`state`), backup/restore metadata (`backup`), the next scheduled
+run (`schedule`), `equal`, the run identity, `packageDir`, and asset access
+(`readAsset`, `readTextAsset`, `listAssets`, resolved against the package root
+so bundling never moves them).
 
 Rules enforced by both the CLI and the controller:
 
@@ -99,7 +100,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets`, `/api/backups` and `/api/schedule` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata) and `schedule.json` (next scheduled run) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata), `schedule.json` (next scheduled run) and `state.json` (generic package state) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update (runtime `ctx.registry.login` credentials overlay it); a missing or invalid file means no file auth |
@@ -501,8 +502,10 @@ shown in the UI and CLI. Recorded backup/restore calls persist immediately (even
 if the surrounding run later fails) because they report an external side effect
 that already happened. State lives in `$DEPLOYER_DATA_DIR/backups.json`
 (versioned `{ "version": 1, "services": { "<name>": { "lastBackup": ..., "lastRestore": ... } } }`,
-atomic temp-file + rename, mode `0600`); a new backup preserves `lastRestore`
-and vice versa.
+atomic temp-file + rename, mode `0600`, using the shared durable JSON file
+helper); a new backup preserves `lastRestore` and vice versa. This typed facade
+is separate from generic `ctx.state` and reserves the `backup`/`backups`
+namespaces.
 
 All backup endpoints require `authorization: Bearer $DEPLOYER_TOKEN`:
 
@@ -526,7 +529,9 @@ A run can declare the next scheduled run when it finishes via
 is an optional short description (up to 500 chars). Declarations are staged
 under the current run id and committed to `$DEPLOYER_DATA_DIR/schedule.json`
 (versioned `{ "version": 1, "nextRun": ... }`, atomic temp-file + rename, mode
-`0600`) only when the run succeeds; a failed or timed-out run discards its
+`0600`, using the shared durable JSON file helper) only when the run succeeds;
+this typed facade is separate from generic `ctx.state` and reserves the
+`schedule` namespace; a failed or timed-out run discards its
 staged change, and a successful run that never calls either method leaves the
 previous schedule untouched. The committed value includes `declaredByRunId`
 and `declaredAt` and is also stored on that run's `meta.json` as `nextRun`
@@ -546,6 +551,41 @@ Both require `authorization: Bearer $DEPLOYER_TOKEN`. The `PublicGraph`
 equivalents are `schedule.get` and `schedule.clear`. The **Deploys** page in the
 web app shows the current next run (with a confirm-guarded **Clear scheduled
 run** action) and each run's declared `nextRun`.
+
+### Generic package state
+
+`ctx.state` is an extensibility escape hatch for small durable package state
+keyed by namespace and key:
+
+```ts
+const previous = await ctx.state.get<{ cursor: string }>("sync", "cursor");
+await ctx.state.set("sync", "cursor", { cursor: "next-page" });
+const entries = await ctx.state.list("sync"); // [{ key, value }], sorted by key
+await ctx.state.delete("sync", "cursor"); // true when it existed
+```
+
+- Namespaces isolate different packages/features; the same key in another
+  namespace is independent.
+- Namespace and key names must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` (at most
+  128 characters), which rejects empty names, whitespace and path traversal
+  (`..`, `/`, `\`).
+- Namespaces `backup`, `backups` and `schedule` are reserved for the typed
+  `ctx.backup` / `ctx.schedule` facades and are rejected by `ctx.state`.
+- Values must be plain JSON values (no `undefined`, functions, non-finite
+  numbers, circular references or non-plain objects). Typed shapes are opaque
+  to the controller and SDK: callers validate the value after reading it.
+- Generic state writes persist immediately, even if the surrounding run later
+  fails; there is no run-staged commit/rollback.
+
+State lives in `$DEPLOYER_DATA_DIR/state.json` as versioned
+`{ "version": 1, "namespaces": { "<namespace>": { "<key>": <value> } } }`,
+written atomically with temp-file + rename, mode `0600`, and serialized
+read-modify-write operations. A missing file means empty state; corrupt or
+unsupported state is rejected. The generic state store, typed backup store and
+typed schedule store share one durable JSON file helper; `ctx.backup` continues
+to persist `backups.json` immediately and `ctx.schedule` continues to stage and
+commit `schedule.json` only on run success. There are no REST or PublicGraph
+endpoints for generic `ctx.state`; it is internal to deploy runs.
 
 ### Host state CLI
 

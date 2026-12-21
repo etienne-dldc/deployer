@@ -233,6 +233,17 @@ export interface ScheduledRun {
 }
 
 /**
+ * Wire form of one generic package state entry.
+ *
+ * ts-api cannot express arbitrary JSON values directly, so the opaque value
+ * crosses the internal socket as JSON text and is parsed by the harness.
+ */
+export interface StateEntryWire {
+  key: string;
+  json: string;
+}
+
+/**
  * The ts-api schema. The same `Graph` is the server's resolver contract and the
  * client's type source. Keep this file self-contained and declarations-only:
  * `parseFromFile` reads its source text.
@@ -283,5 +294,15 @@ export interface Graph {
     setNextRun: (input: NextRunInput) => null;
     /** Clear the next scheduled run for the current run; committed on success. */
     clearNextRun: () => null;
+  };
+  state: {
+    /** Read one opaque package value as JSON text, or null when absent. */
+    get: (namespace: string, key: string) => string | null;
+    /** List one namespace's entries sorted by key; values are JSON text. */
+    list: (namespace: string) => StateEntryWire[];
+    /** Persist one opaque JSON value immediately; encoded as JSON text. */
+    set: (namespace: string, key: string, json: string) => null;
+    /** Delete one key; returns true when it existed. */
+    delete: (namespace: string, key: string) => boolean;
   };
 }

@@ -107,6 +107,41 @@ export interface DeployRegistryApi {
   login(serverAddress: string, credentials: RegistryCredentials): Promise<null>;
 }
 
+/** Any JSON value accepted by generic package state. */
+export type StateValue =
+  | string
+  | number
+  | boolean
+  | null
+  | StateValue[]
+  | { [key: string]: StateValue };
+
+/** One generic package state entry in a namespace. */
+export interface StateEntry<T = StateValue> {
+  key: string;
+  value: T;
+}
+
+/**
+ * Generic durable package state, isolated by namespace.
+ *
+ * Namespaces are validated identifiers (`[A-Za-z0-9][A-Za-z0-9._-]*`, max 128
+ * chars) and controller-owned namespaces (`backup`, `backups`, `schedule`) are
+ * reserved for the typed facades. Values are opaque JSON: the controller and
+ * SDK do not validate their shape, so callers must validate typed values after
+ * reading them. Writes persist immediately, even if the run later fails.
+ */
+export interface DeployStateApi {
+  /** Read one value, or null when the namespace/key is absent. */
+  get<T = StateValue>(namespace: string, key: string): Promise<T | null>;
+  /** List a namespace's entries sorted by key. */
+  list<T = StateValue>(namespace: string): Promise<StateEntry<T>[]>;
+  /** Persist one JSON value immediately. */
+  set<T = StateValue>(namespace: string, key: string, value: T): Promise<void>;
+  /** Delete one key; returns true when it existed. */
+  delete(namespace: string, key: string): Promise<boolean>;
+}
+
 /**
  * Controller-owned backup/restore metadata.
  *
@@ -154,6 +189,7 @@ export interface DeployContext {
   readonly secrets: DeploySecretsApi;
   readonly image: DeployImageApi;
   readonly registry: DeployRegistryApi;
+  readonly state: DeployStateApi;
   readonly backup: DeployBackupApi;
   readonly schedule: DeployScheduleApi;
   /** Compare a desired config with `inspect().config`, ignoring map ordering. */

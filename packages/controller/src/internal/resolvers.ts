@@ -10,6 +10,8 @@ import type { ScheduleStore } from "../schedule/store.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
+import type { StateStore } from "../state/store.ts";
+import { decodeStateValue, encodeStateValue } from "../state/validation.ts";
 import { RunKey } from "./run-context.ts";
 
 export type DeployerGraph = TGraphOf<{ Graph: Graph }>;
@@ -29,6 +31,7 @@ export function createResolvers(
   dockerAuth: DockerAuthStore,
   backups: BackupStore,
   schedule: ScheduleStore,
+  state: StateStore,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -109,5 +112,25 @@ export function createResolvers(
       schedule.setPending(run.id, null);
       return null;
     }),
+
+    fn(graph.Graph.state.get, async (_context, [namespace, key]) => {
+      const value = await state.get(namespace, key);
+      return value === null ? null : encodeStateValue(value);
+    }),
+
+    fn(graph.Graph.state.list, async (_context, [namespace]) =>
+      (await state.list(namespace)).map((entry) => ({
+        key: entry.key,
+        json: encodeStateValue(entry.value),
+      })),
+    ),
+
+    fn(graph.Graph.state.set, async (_context, [namespace, key, json]) => {
+      const value = decodeStateValue(json);
+      await state.set(namespace, key, value);
+      return null;
+    }),
+
+    fn(graph.Graph.state.delete, (_context, [namespace, key]) => state.delete(namespace, key)),
   ];
 }

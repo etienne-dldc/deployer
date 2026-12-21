@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { BackupMetadataEntry, BackupSnapshot, ServiceBackupState } from "@dldc/deployer-api";
+import { DurableJsonFile } from "../state/durable-json-file.ts";
 
 /** State file at the controller root; separate from `services/<name>/`. */
 export const BACKUPS_STATE_FILENAME = "backups.json";
@@ -94,29 +92,36 @@ export function normalizeBackupSnapshotInput(
 export class BackupStore {
   readonly rootDir: string;
   readonly path: string;
-  #tail: Promise<unknown> = Promise.resolve();
+  readonly #file: DurableJsonFile<Record<string, StoredServiceBackupState>>;
 
   constructor(rootDir: string) {
     this.rootDir = rootDir;
-    this.path = join(rootDir, BACKUPS_STATE_FILENAME);
+    this.#file = new DurableJsonFile<Record<string, StoredServiceBackupState>>({
+      directory: rootDir,
+      filename: BACKUPS_STATE_FILENAME,
+      label: "backup state",
+      version: 1,
+      fields: ["services"],
+      empty: () => Object.create(null) as Record<string, StoredServiceBackupState>,
+      createError: (message) => new BackupValidationError(message),
+      parse: (document, { path }) => parseBackupDocument(document, path),
+      serialize: serializeBackupDocument,
+    });
+    this.path = this.#file.path;
   }
 
   /** Return all recorded services sorted by name. */
-  list(): Promise<ServiceBackupState[]> {
-    return this.#exclusive(async () => {
-      const state = await this.#readDisk();
-      return sortedServices(state).map((service) => toPublicState(service, state[service]!));
-    });
+  async list(): Promise<ServiceBackupState[]> {
+    const state = await this.#file.read();
+    return sortedServices(state).map((service) => toPublicState(service, state[service]!));
   }
 
   /** Return one service's state, or null when nothing is recorded. */
   async get(service: string): Promise<ServiceBackupState | null> {
     const name = validateBackupServiceName(service);
-    return this.#exclusive(async () => {
-      const state = await this.#readDisk();
-      const entry = Object.hasOwn(state, name) ? state[name] : undefined;
-      return entry === undefined ? null : toPublicState(name, entry);
-    });
+    const state = await this.#file.read();
+    const entry = Object.hasOwn(state, name) ? state[name] : undefined;
+    return entry === undefined ? null : toPublicState(name, entry);
   }
 
   /** Record the last completed backup for a service, preserving lastRestore. */
@@ -127,18 +132,10 @@ export class BackupStore {
   ): Promise<ServiceBackupState> {
     const name = validateBackupServiceName(service);
     const snapshot = normalizeBackupSnapshotInput(input, options);
-    return this.#exclusive(async () => {
-      const state = await this.#readDisk();
-      const current = Object.hasOwn(state, name) ? state[name] : undefined;
-      const next: ServiceBackupState = {
-        service: name,
-        lastBackup: snapshot,
-        lastRestore: current?.lastRestore ?? null,
-      };
-      state[name] = { lastBackup: next.lastBackup, lastRestore: next.lastRestore };
-      await this.#writeDisk(state);
-      return toPublicState(name, state[name]!);
-    });
+    const state = await this.#file.update((current) =>
+      setStoredSnapshot(current, name, "lastBackup", snapshot),
+    );
+    return toPublicState(name, state[name]!);
   }
 
   /** Record the last completed restore for a service, preserving lastBackup. */
@@ -149,112 +146,84 @@ export class BackupStore {
   ): Promise<ServiceBackupState> {
     const name = validateBackupServiceName(service);
     const snapshot = normalizeBackupSnapshotInput(input, options);
-    return this.#exclusive(async () => {
-      const state = await this.#readDisk();
-      const current = Object.hasOwn(state, name) ? state[name] : undefined;
-      const next: ServiceBackupState = {
-        service: name,
-        lastBackup: current?.lastBackup ?? null,
-        lastRestore: snapshot,
-      };
-      state[name] = { lastBackup: next.lastBackup, lastRestore: next.lastRestore };
-      await this.#writeDisk(state);
-      return toPublicState(name, state[name]!);
-    });
-  }
-
-  #exclusive<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.#tail.then(task, task);
-    this.#tail = result.catch(() => undefined);
-    return result;
-  }
-
-  async #readDisk(): Promise<Record<string, StoredServiceBackupState>> {
-    let content: string;
-    try {
-      content = await readFile(this.path, "utf8");
-    } catch (error) {
-      if (isNotFound(error)) return Object.create(null) as Record<string, StoredServiceBackupState>;
-      throw error;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(content);
-    } catch {
-      throw new BackupValidationError(`backup state ${this.path} is not valid JSON`);
-    }
-
-    const record = requireRecord(parsed, `backup state ${this.path}`);
-    rejectUnknownFields(record, ["version", "services"], `backup state ${this.path}`);
-    if (record.version !== 1) {
-      throw new BackupValidationError(
-        `backup state ${this.path} has unsupported version ${JSON.stringify(record.version)}; expected 1`,
-      );
-    }
-
-    const services = requireRecord(record.services, `backup state ${this.path} services`);
-    const state = Object.create(null) as Record<string, StoredServiceBackupState>;
-    for (const [rawService, rawEntry] of Object.entries(services)) {
-      let service: string;
-      try {
-        service = validateBackupServiceName(rawService);
-      } catch (error) {
-        throw new BackupValidationError(
-          `invalid backup state ${this.path}: ${errorMessage(error)}`,
-        );
-      }
-      const entry = requireRecord(rawEntry, `backup state ${this.path} service ${service}`);
-      rejectUnknownFields(
-        entry,
-        ["lastBackup", "lastRestore"],
-        `backup state ${this.path} service ${service}`,
-      );
-      state[service] = {
-        lastBackup: parseStoredSnapshot(
-          entry.lastBackup,
-          `backup state ${this.path} ${service} lastBackup`,
-        ),
-        lastRestore: parseStoredSnapshot(
-          entry.lastRestore,
-          `backup state ${this.path} ${service} lastRestore`,
-        ),
-      };
-    }
-    return state;
-  }
-
-  async #writeDisk(state: Record<string, StoredServiceBackupState>): Promise<void> {
-    await mkdir(this.rootDir, { recursive: true, mode: 0o700 });
-    const services: Record<string, StoredServiceBackupState> = Object.create(null) as Record<
-      string,
-      StoredServiceBackupState
-    >;
-    for (const service of sortedServices(state)) {
-      const entry = state[service]!;
-      services[service] = {
-        lastBackup: entry.lastBackup,
-        lastRestore: entry.lastRestore,
-      };
-    }
-    const temp = join(this.rootDir, `.${BACKUPS_STATE_FILENAME}.${randomUUID()}.tmp`);
-    try {
-      await writeFile(temp, `${JSON.stringify({ version: 1, services }, null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      await chmod(temp, 0o600);
-      await rename(temp, this.path);
-    } catch (error) {
-      await rm(temp, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    const state = await this.#file.update((current) =>
+      setStoredSnapshot(current, name, "lastRestore", snapshot),
+    );
+    return toPublicState(name, state[name]!);
   }
 }
 
 interface StoredServiceBackupState {
   lastBackup: BackupSnapshot | null;
   lastRestore: BackupSnapshot | null;
+}
+
+function parseBackupDocument(
+  document: Record<string, unknown>,
+  path: string,
+): Record<string, StoredServiceBackupState> {
+  const services = requireRecord(document.services, `backup state ${path} services`);
+  const state = Object.create(null) as Record<string, StoredServiceBackupState>;
+  for (const [rawService, rawEntry] of Object.entries(services)) {
+    let service: string;
+    try {
+      service = validateBackupServiceName(rawService);
+    } catch (error) {
+      throw new BackupValidationError(`invalid backup state ${path}: ${errorMessage(error)}`);
+    }
+    const entry = requireRecord(rawEntry, `backup state ${path} service ${service}`);
+    rejectUnknownFields(
+      entry,
+      ["lastBackup", "lastRestore"],
+      `backup state ${path} service ${service}`,
+    );
+    state[service] = {
+      lastBackup: parseStoredSnapshot(
+        entry.lastBackup,
+        `backup state ${path} ${service} lastBackup`,
+      ),
+      lastRestore: parseStoredSnapshot(
+        entry.lastRestore,
+        `backup state ${path} ${service} lastRestore`,
+      ),
+    };
+  }
+  return state;
+}
+
+function serializeBackupDocument(
+  state: Record<string, StoredServiceBackupState>,
+): Record<string, unknown> {
+  const services = Object.create(null) as Record<string, StoredServiceBackupState>;
+  for (const service of sortedServices(state)) {
+    const entry = state[service]!;
+    services[service] = {
+      lastBackup: entry.lastBackup,
+      lastRestore: entry.lastRestore,
+    };
+  }
+  return { services };
+}
+
+function setStoredSnapshot(
+  state: Record<string, StoredServiceBackupState>,
+  service: string,
+  field: "lastBackup" | "lastRestore",
+  snapshot: BackupSnapshot,
+): Record<string, StoredServiceBackupState> {
+  const current = Object.hasOwn(state, service) ? state[service] : undefined;
+  const next: Record<string, StoredServiceBackupState> = Object.create(null) as Record<
+    string,
+    StoredServiceBackupState
+  >;
+  for (const existing of sortedServices(state)) {
+    next[existing] = state[existing]!;
+  }
+  next[service] = {
+    lastBackup: field === "lastBackup" ? snapshot : (current?.lastBackup ?? null),
+    lastRestore: field === "lastRestore" ? snapshot : (current?.lastRestore ?? null),
+  };
+  return next;
 }
 
 function parseStoredSnapshot(value: unknown, label: string): BackupSnapshot | null {
@@ -390,12 +359,6 @@ function rejectUnknownFields(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT"
-  );
 }
 
 function errorMessage(error: unknown): string {

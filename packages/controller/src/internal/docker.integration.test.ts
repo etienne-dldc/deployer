@@ -16,6 +16,7 @@ import { createServiceManager, type ServiceManager } from "../docker/services.ts
 import { ScheduleStore } from "../schedule/store.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
+import { StateStore } from "../state/store.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -68,6 +69,7 @@ describe.skipIf(!enabled)("docker integration", () => {
     const obsolete = new ObsoleteStore(dataDir);
     const backups = new BackupStore(dataDir);
     const schedule = new ScheduleStore(dataDir);
+    const state = new StateStore(dataDir);
     const networks = createNetworkManager(docker);
     const images = createImageManager(docker);
     const dockerAuth = createDockerAuthStore(join(dataDir, "docker-config.json"));
@@ -80,6 +82,7 @@ describe.skipIf(!enabled)("docker integration", () => {
       dockerAuth,
       backups,
       schedule,
+      state,
     );
     server = await createInternalServer({ socketPath, tokens, engine });
   }, 30_000);
