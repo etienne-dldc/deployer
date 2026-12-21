@@ -97,11 +97,12 @@ export function parseScheduledRun(value: unknown, label: string): ScheduledRun |
 /**
  * Persisted next scheduled run under `<rootDir>/schedule.json`.
  *
- * Runs stage `setNextRun`/`clearNextRun` calls under their run id. Only the
- * apply pipeline commits a pending declaration after the run succeeds, so a
- * failed or timed-out run cannot replace the persisted schedule. The controller
- * does not trigger scheduled runs itself; this store only records and exposes
- * the next-run value for an external scheduler.
+ * Runs stage `setNextRun`/`clearNextRun` calls under their run id. The apply
+ * pipeline commits a pending declaration whenever the run completes, including
+ * failed and timed-out runs; runs that never called either method leave the
+ * persisted schedule untouched. The controller does not trigger scheduled runs
+ * itself; this store only records and exposes the next-run value for an
+ * external scheduler.
  */
 export class ScheduleStore {
   readonly rootDir: string;
@@ -161,7 +162,8 @@ export class ScheduleStore {
    * Persist a run's staged declaration and clear it. Returns `undefined` when
    * the run never called setNextRun/clearNextRun, `null` when it cleared, or
    * the committed scheduled run. The previous state is left untouched when the
-   * run never called either method.
+   * run never called either method. The apply pipeline calls this once the run
+   * completes, regardless of whether the run succeeded, failed or timed out.
    */
   async commitPending(runId: string): Promise<ScheduledRun | null | undefined> {
     if (!this.#pending.has(runId)) return undefined;

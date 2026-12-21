@@ -248,35 +248,59 @@ export function createServiceManager(
 
       const liveVersion = live.Version?.Index ?? 0;
       const liveConfig = await configFromLive(name, live.Spec);
+      const filesDirectory = files.filesDirectory(name);
+      const filesChanged = !equal(liveConfig.files, config.files);
+      const reloadChanged = !equal(liveConfig.reload, config.reload);
+      const otherFieldsEqual = equal(
+        { ...liveConfig, files: undefined, reload: undefined },
+        { ...config, files: undefined, reload: undefined },
+      );
+      const sameTargets = sameFileTargets(liveConfig.files, config.files);
       const reload = config.reload;
+      const hasReload = reload !== undefined && reload.length > 0;
+      const taskTemplateChanged = !equal(
+        taskTemplateConfig(liveConfig),
+        taskTemplateConfig(config),
+      );
 
-      const filesOnly =
-        !equal(liveConfig.files, config.files) &&
-        equal({ ...liveConfig, files: undefined }, { ...config, files: undefined }) &&
-        sameFileTargets(liveConfig.files, config.files) &&
-        reload !== undefined &&
-        reload.length > 0;
-
-      if (filesOnly) {
-        if (reload === undefined) {
-          throw new Error(`service "${name}" has no reload command`);
-        }
+      if (!filesChanged && !reloadChanged && otherFieldsEqual) {
         if (liveVersion !== version) {
           throw new ServiceVersionConflictError(name, version);
         }
-        await files.write(name, config.files, reload);
-        await execInService(docker, name, reload);
         return { version: liveVersion };
       }
 
-      const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+      if (otherFieldsEqual && sameTargets && filesChanged) {
+        if (liveVersion !== version) {
+          throw new ServiceVersionConflictError(name, version);
+        }
+        await files.write(name, config.files, config.reload);
+        if (hasReload) {
+          await execInService(docker, name, reload);
+          return { version: liveVersion };
+        }
+        // Without a reload command, fall through to a forced service update
+        // below so Swarm replaces the tasks and they read the rewritten files.
+      } else if (!filesChanged && reloadChanged && otherFieldsEqual) {
+        if (liveVersion !== version) {
+          throw new ServiceVersionConflictError(name, version);
+        }
+        await files.write(name, config.files, config.reload);
+        return { version: liveVersion };
+      } else {
+        await ensureBindMountSources(config);
+        await files.write(name, config.files, config.reload);
+      }
+
+      const spec = toSwarm(config, { filesDirectory });
       const auth = options.dockerAuth?.authForImage(config.image);
-      await ensureBindMountSources(config);
-      await files.write(name, config.files, config.reload);
+      const forceUpdate = filesChanged && !hasReload && !taskTemplateChanged;
       try {
         // The update body is the full spec: Docker rejects a body without the
-        // service name ("renaming services is not supported").
-        const body = { Name: name, ...spec, version };
+        // service name ("renaming services is not supported"). Changed files
+        // do not alter the Swarm spec (mount paths are stable), so increment
+        // TaskTemplate.ForceUpdate when a roll is needed to read them.
+        const body = buildUpdateBody(name, spec, version, live.Spec, forceUpdate);
         const service = docker.getService(name);
         if (auth === undefined) {
           await service.update(body);
@@ -297,7 +321,11 @@ export function createServiceManager(
         }
         throw error;
       }
-      return { version: (await stateOf(name)).version };
+      const nextVersion = (await stateOf(name)).version;
+      if (filesChanged && hasReload && !taskTemplateChanged) {
+        await execInService(docker, name, reload);
+      }
+      return { version: nextVersion };
     },
 
     async remove(name) {
@@ -383,6 +411,42 @@ function sameFileTargets(
   const left = (before ?? []).map((file) => file.target).sort(compareText);
   const right = (after ?? []).map((file) => file.target).sort(compareText);
   return left.length === right.length && left.every((target, index) => target === right[index]);
+}
+
+function taskTemplateConfig(config: ServiceConfig): ServiceConfig {
+  return {
+    image: config.image,
+    replicas: 0,
+    command: config.command,
+    env: config.env,
+    mounts: config.mounts,
+    networks: config.networks,
+    // Mounts depend on file targets, not their content or mode.
+    files: config.files?.map((file) => ({ target: file.target, content: "" })),
+    healthcheck: config.healthcheck,
+    restart: config.restart,
+    stopGracePeriodMs: config.stopGracePeriodMs,
+  };
+}
+
+function buildUpdateBody(
+  name: string,
+  spec: Docker.ServiceSpec,
+  version: number,
+  liveSpec: Docker.ServiceSpec,
+  forceUpdate: boolean,
+): Docker.ServiceSpec & { Name: string; version: number } {
+  if (!forceUpdate) {
+    return { Name: name, ...spec, version };
+  }
+  const current = liveSpec.TaskTemplate?.ForceUpdate;
+  const next = (typeof current === "number" && Number.isFinite(current) ? current : 0) + 1;
+  return {
+    Name: name,
+    ...spec,
+    TaskTemplate: { ...spec.TaskTemplate, ForceUpdate: next },
+    version,
+  };
 }
 
 function compareText(a: string, b: string): number {

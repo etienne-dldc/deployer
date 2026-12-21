@@ -236,7 +236,7 @@ run id, invalid backup metadata or an invalid schedule) are
 | --- | --- |
 | `services.list` | Sorted `{ name, image, replicas, toDelete }[]`, same as `GET /api/services`. |
 | `services.remove(name)` | Explicit removal and obsolete-mark cleanup, same as `DELETE /api/services/:name`. |
-| `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt, nextRun }[]` summaries, newest first. Active runs report `status: "running"`, `finishedAt: null` and `nextRun: null`; `nextRun` is the schedule declared by that run on success, or `null`. |
+| `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt, nextRun }[]` summaries, newest first. Active runs report `status: "running"`, `finishedAt: null` and `nextRun: null`; `nextRun` is the schedule declared by that run and committed when it completed, or `null`. |
 | `deploys.get(runId)` | One run's summary plus its complete `logs` text. Unknown run ids return `404`; malformed run ids return `400`. |
 | `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
@@ -348,9 +348,9 @@ runs/<runId>/
 
 `kind` is `apply` or `redeploy`; `status` is `running`, `success`, or `failed`;
 `startedAt`/`finishedAt` are ISO timestamps and `finishedAt` is `null` while
-running. `nextRun` is the next scheduled run declared by that run and committed
-with its success, or `null`; older `meta.json` files without `nextRun` load as
-`null`. Log chunks are appended in the exact order returned to the caller, and
+running. `nextRun` is the next scheduled run declared by that run and committed when the
+run completes (including failed or timed-out runs), or `null`; older `meta.json`
+files without `nextRun` load as `null`. Log chunks are appended in the exact order returned to the caller, and
 the log is flushed to disk before `meta.json` is atomically replaced with the
 final status. Run ids must be canonical UUIDs, which prevents path traversal;
 unknown ids raise a typed not-found error. Invalid packages rejected before a
@@ -402,10 +402,20 @@ original `files` content/mode and `reload` back into the config.
 When only file contents or modes change, the target set and the rest of the
 config stay equal, and `reload` is present and non-empty, the update is a hot
 reload: the controller rewrites the files and runs `reload` in every currently
-running task without a Swarm service update, returning the live version.
-Changing any other field or target, or omitting `reload`, updates the service
-normally after writing the files. A stale `version` on a files-only update
-fails with a version-conflict error before anything is written.
+running task without a Swarm service update, returning the live version. A
+reload failure is surfaced as an update error.
+
+When only file contents or modes change and no `reload` is declared, the
+controller rewrites the files and forces a Swarm task roll by incrementing
+`TaskTemplate.ForceUpdate`, so replacement tasks start and read the new files.
+Changing any other field or target updates the service normally after writing
+the files; if the change would not otherwise replace tasks but files changed
+without a reload, the update is forced as well. If files changed with `reload`
+present but the update does not roll tasks, `reload` still runs in every running
+task after the update. Re-applying an unchanged config (including unchanged
+files) is a no-op: no files are rewritten, no reload runs, and no task roll is
+forced. A stale `version` on a files-only (or no-op) update fails with a
+version-conflict error before anything is written.
 
 ### Private registries
 
@@ -529,14 +539,14 @@ A run can declare the next scheduled run when it finishes via
 is an optional short description (up to 500 chars). Declarations are staged
 under the current run id and committed to `$DEPLOYER_DATA_DIR/schedule.json`
 (versioned `{ "version": 1, "nextRun": ... }`, atomic temp-file + rename, mode
-`0600`, using the shared durable JSON file helper) only when the run succeeds;
+`0600`, using the shared durable JSON file helper) whenever the run completes;
 this typed facade is separate from generic `ctx.state` and reserves the
-`schedule` namespace; a failed or timed-out run discards its
-staged change, and a successful run that never calls either method leaves the
-previous schedule untouched. The committed value includes `declaredByRunId`
-and `declaredAt` and is also stored on that run's `meta.json` as `nextRun`
-(and in `deploys.list`/`deploys.get`). Only one next run is persisted; a later
-successful declaration replaces it.
+`schedule` namespace. Failed and timed-out runs still commit an explicit
+`setNextRun`/`clearNextRun` declaration, while a run that never calls either
+method leaves the previous schedule untouched. The committed value includes
+`declaredByRunId` and `declaredAt` and is also stored on that run's `meta.json`
+as `nextRun` (and in `deploys.list`/`deploys.get`). Only one next run is
+persisted; a later completed declaration replaces it.
 
 **Limit:** the controller persists and exposes the next scheduled run but does
 **not** run a scheduler daemon or trigger anything at `at`. An external cron,
@@ -584,8 +594,9 @@ read-modify-write operations. A missing file means empty state; corrupt or
 unsupported state is rejected. The generic state store, typed backup store and
 typed schedule store share one durable JSON file helper; `ctx.backup` continues
 to persist `backups.json` immediately and `ctx.schedule` continues to stage and
-commit `schedule.json` only on run success. There are no REST or PublicGraph
-endpoints for generic `ctx.state`; it is internal to deploy runs.
+commit `schedule.json` when a run completes (including failed/timed-out runs
+with an explicit declaration). There are no REST or PublicGraph endpoints for
+generic `ctx.state`; it is internal to deploy runs.
 
 ### Host state CLI
 
@@ -896,7 +907,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.5.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.6.0 redeploy \
      --message "after secrets"
    ```
 
@@ -995,7 +1006,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.5.0 && git push origin v0.5.0
+git tag v0.6.0 && git push origin v0.6.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1003,8 +1014,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.5.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.5.0 --help
+npm view @dldc/deployer-cli@0.6.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.6.0 --help
 npm audit signatures
 ```
 
@@ -1022,7 +1033,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.5.0` for both packages with provenance.
+`0.6.0` for both packages with provenance.
 
 ## Design
 

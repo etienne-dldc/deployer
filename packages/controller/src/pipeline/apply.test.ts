@@ -454,7 +454,7 @@ describe("next scheduled run lifecycle", () => {
     });
   });
 
-  it("discards staged schedule changes on failure or timeout and keeps the previous value", async () => {
+  it("commits staged schedule changes on failed and timed-out runs", async () => {
     schedule.setPending("seed", { at: "2026-03-05T00:00:00Z" });
     await schedule.commitPending("seed");
 
@@ -464,9 +464,14 @@ describe("next scheduled run lifecycle", () => {
     });
     const failed = await apply.apply({ tar: makePackage() });
     expect(failed.status).toBe("failed");
+    expect(failed.logs).toContain("next run scheduled for 2026-04-01T00:00:00.000Z");
     expect(schedule.pending(failed.runId)).toBeUndefined();
-    await expect(schedule.current()).resolves.toMatchObject({ at: "2026-03-05T00:00:00.000Z" });
-    await expect(runs.get(failed.runId)).resolves.toMatchObject({ nextRun: null });
+    const failedSchedule = await schedule.current();
+    expect(failedSchedule).toMatchObject({
+      at: "2026-04-01T00:00:00.000Z",
+      declaredByRunId: failed.runId,
+    });
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({ nextRun: failedSchedule });
 
     runDeployContainer.mockImplementationOnce(async (_docker, options) => {
       schedule.setPending(options.runId, { at: "2026-05-01T00:00:00Z" });
@@ -474,8 +479,56 @@ describe("next scheduled run lifecycle", () => {
     });
     const timedOut = await apply.apply({ tar: makePackage() });
     expect(timedOut.status).toBe("failed");
+    expect(timedOut.logs).toContain("timed out");
+    expect(timedOut.logs).toContain("next run scheduled for 2026-05-01T00:00:00.000Z");
     expect(schedule.pending(timedOut.runId)).toBeUndefined();
+    const timedOutSchedule = await schedule.current();
+    expect(timedOutSchedule).toMatchObject({
+      at: "2026-05-01T00:00:00.000Z",
+      declaredByRunId: timedOut.runId,
+    });
+    await expect(runs.get(timedOut.runId)).resolves.toMatchObject({ nextRun: timedOutSchedule });
+  });
+
+  it("commits staged schedule changes on failed and timed-out redeploys", async () => {
+    await seedHistory();
+    schedule.setPending("seed", { at: "2026-03-05T00:00:00Z" });
+    await schedule.commitPending("seed");
+
+    runDeployContainer.mockImplementationOnce(async (_docker, options) => {
+      schedule.setPending(options.runId, { at: "2026-04-02T00:00:00Z" });
+      return { exitCode: 1, timedOut: false };
+    });
+    const failed = await apply.redeploy();
+    expect(failed.status).toBe("failed");
+    const failedSchedule = await schedule.current();
+    expect(failedSchedule).toMatchObject({
+      at: "2026-04-02T00:00:00.000Z",
+      declaredByRunId: failed.runId,
+    });
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({ nextRun: failedSchedule });
+
+    runDeployContainer.mockImplementationOnce(async (_docker, options) => {
+      schedule.setPending(options.runId, null);
+      return { exitCode: null, timedOut: true };
+    });
+    const timedOut = await apply.redeploy();
+    expect(timedOut.status).toBe("failed");
+    expect(timedOut.logs).toContain("next scheduled run cleared");
+    await expect(schedule.current()).resolves.toBeNull();
+    await expect(runs.get(timedOut.runId)).resolves.toMatchObject({ nextRun: null });
+  });
+
+  it("preserves the previous schedule when a failed run never declares one", async () => {
+    schedule.setPending("seed", { at: "2026-03-05T00:00:00Z" });
+    await schedule.commitPending("seed");
+
+    runDeployContainer.mockResolvedValueOnce({ exitCode: 1, timedOut: false });
+    const failed = await apply.apply({ tar: makePackage() });
+    expect(failed.status).toBe("failed");
+    expect(failed.logs).not.toContain("next scheduled run");
     await expect(schedule.current()).resolves.toMatchObject({ at: "2026-03-05T00:00:00.000Z" });
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({ nextRun: null });
   });
 
   it("supports clearing the schedule and leaves the previous value when never called", async () => {
@@ -485,6 +538,8 @@ describe("next scheduled run lifecycle", () => {
     runDeployContainer.mockResolvedValueOnce({ exitCode: 0, timedOut: false });
     const untouched = await apply.apply({ tar: makePackage() });
     expect(untouched.status).toBe("success");
+    expect(untouched.logs).not.toContain("next scheduled run cleared");
+    expect(untouched.logs).not.toContain("next run scheduled");
     await expect(schedule.current()).resolves.toMatchObject({ at: "2026-03-05T00:00:00.000Z" });
     await expect(runs.get(untouched.runId)).resolves.toMatchObject({ nextRun: null });
 
@@ -497,6 +552,21 @@ describe("next scheduled run lifecycle", () => {
     expect(cleared.logs).toContain("next scheduled run cleared");
     await expect(schedule.current()).resolves.toBeNull();
     await expect(runs.get(cleared.runId)).resolves.toMatchObject({ nextRun: null });
+  });
+
+  it("commits an explicit clear declared by a failed run", async () => {
+    schedule.setPending("seed", { at: "2026-03-05T00:00:00Z" });
+    await schedule.commitPending("seed");
+
+    runDeployContainer.mockImplementationOnce(async (_docker, options) => {
+      schedule.setPending(options.runId, null);
+      return { exitCode: 1, timedOut: false };
+    });
+    const failed = await apply.apply({ tar: makePackage() });
+    expect(failed.status).toBe("failed");
+    expect(failed.logs).toContain("next scheduled run cleared");
+    await expect(schedule.current()).resolves.toBeNull();
+    await expect(runs.get(failed.runId)).resolves.toMatchObject({ nextRun: null });
   });
 });
 

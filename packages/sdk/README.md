@@ -28,8 +28,10 @@ validate their shape, so packages should validate typed values after reading.
 Generic state writes persist immediately, even if the run later fails.
 
 The controller persists backup metadata immediately and commits a run's
-schedule declaration only when the run succeeds; it does not perform
-backups/restores or trigger scheduled runs itself. The typed `backup` and
+schedule declaration when the run completes, including failed or timed-out
+runs (a run that never calls either schedule method leaves the previous
+schedule untouched); it does not perform backups/restores or trigger scheduled
+runs itself. The typed `backup` and
 `schedule` facades live in their existing `backups.json` and `schedule.json`
 files (sharing the controller's durable JSON file helper) rather than in
 generic state, so their reserved namespaces prevent collisions. See the

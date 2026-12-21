@@ -159,13 +159,16 @@ export interface DeployBackupApi {
   recordRestore(service: string, snapshot?: BackupSnapshotInput): Promise<ServiceBackupState>;
 }
 
-/** Persist the next scheduled run declared by this run when it succeeds. */
+/**
+ * Persist the next scheduled run declared by this run when the run completes,
+ * including failed or timed-out runs.
+ */
 export interface DeployScheduleApi {
   /** The currently persisted next scheduled run, if any. */
   current(): Promise<ScheduledRun | null>;
-  /** Declare the next scheduled run; committed only if this run succeeds. */
+  /** Declare the next scheduled run; committed when this run completes. */
   setNextRun(input: NextRunInput): Promise<void>;
-  /** Clear the next scheduled run; committed only if this run succeeds. */
+  /** Clear the next scheduled run; committed when this run completes. */
   clearNextRun(): Promise<void>;
 }
 

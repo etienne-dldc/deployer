@@ -92,6 +92,26 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     },
   };
 
+  async function commitRunSchedule(
+    runId: string,
+    log: (level: LogLevel, message: string) => void,
+  ): Promise<ScheduledRun | null> {
+    let committed: ScheduledRun | null | undefined;
+    try {
+      committed = await schedule.commitPending(runId);
+    } catch (error) {
+      log("error", `failed to commit next scheduled run: ${errorMessage(error)}`);
+      throw error;
+    }
+    if (committed === undefined) return null;
+    if (committed === null) {
+      log("info", "next scheduled run cleared");
+      return null;
+    }
+    log("info", `next run scheduled for ${committed.at}`);
+    return committed;
+  }
+
   async function beginRun(kind: "apply" | "redeploy", runId: string) {
     const logs: string[] = [];
     const writer = await runs.start({ runId, kind });
@@ -142,20 +162,21 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
           log,
           kind: "apply",
         });
-        const committedSchedule = await schedule.commitPending(runId);
-        nextRun = committedSchedule ?? null;
-        if (nextRun === null) {
-          if (committedSchedule === null) log("info", "next scheduled run cleared");
-        } else {
-          log("info", `next run scheduled for ${nextRun.at}`);
-        }
         status = "success";
       } catch (error) {
         log("error", errorMessage(error));
-        schedule.discardPending(runId);
       }
 
-      await writer.finish({ status, commit, nextRun: status === "success" ? nextRun : null });
+      try {
+        // A next-run declaration is part of the completed run, even when the
+        // run failed or timed out. Runs that never declared one leave the
+        // persisted schedule untouched.
+        nextRun = await commitRunSchedule(runId, log);
+      } catch {
+        status = "failed";
+      }
+
+      await writer.finish({ status, commit, nextRun });
       return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);
@@ -202,20 +223,18 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
           log,
           kind: "redeploy",
         });
-        const committedSchedule = await schedule.commitPending(runId);
-        nextRun = committedSchedule ?? null;
-        if (nextRun === null) {
-          if (committedSchedule === null) log("info", "next scheduled run cleared");
-        } else {
-          log("info", `next run scheduled for ${nextRun.at}`);
-        }
         status = "success";
       } catch (error) {
         log("error", errorMessage(error));
-        schedule.discardPending(runId);
       }
 
-      await writer.finish({ status, commit, nextRun: status === "success" ? nextRun : null });
+      try {
+        nextRun = await commitRunSchedule(runId, log);
+      } catch {
+        status = "failed";
+      }
+
+      await writer.finish({ status, commit, nextRun });
       return { runId, commit, status, logs: logs.join("") };
     } finally {
       obsolete.discardPending(runId);

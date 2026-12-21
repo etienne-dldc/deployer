@@ -709,7 +709,7 @@ describe("createServiceManager", () => {
       managerOptions,
     );
 
-    await manager.update("web", config, 7);
+    await manager.update("web", { ...config, replicas: 2 }, 7);
 
     expect(body).toMatchObject({ Name: "web", version: 7 });
   });
@@ -872,6 +872,204 @@ describe("createServiceManager", () => {
     await expect(store.read("caddy")).resolves.toEqual({
       files: contentChanged.files,
       reload,
+    });
+
+    // Re-applying the same config (files are read from controller storage) is
+    // a no-op: no service update and no second reload.
+    await expect(manager.update("caddy", contentChanged, 5)).resolves.toEqual({ version: 5 });
+    expect(updates).toBe(0);
+    expect(execCalls).toHaveLength(1);
+  });
+
+  it("forces a task roll for an auth-portal-style file change without reload", async () => {
+    const APPS_ID = "va7vm7hc76x9od0gm8lqk78be";
+    const target = "/etc/auth-portal/config.json";
+    const initial: ServiceConfig = {
+      image: "ghcr.io/etienne-dldc/auth-portal:latest",
+      replicas: 2,
+      env: [{ name: "PORT", value: "3000" }],
+      networks: [{ name: "apps", aliases: ["auth-portal"] }],
+      files: [{ target, content: '{"mode":"old"}\n' }],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("auth-portal", initial.files, initial.reload);
+    const generated = toSwarm(initial, { filesDirectory: store.filesDirectory("auth-portal") });
+    const liveSpec: Docker.ServiceSpec = {
+      ...generated,
+      TaskTemplate: {
+        ...generated.TaskTemplate,
+        Networks: [{ Target: APPS_ID, Aliases: ["auth-portal"] }],
+        ForceUpdate: 2,
+        RestartPolicy: { Condition: "any", Delay: 5_000_000_000, MaxAttempts: 0 },
+      },
+      UpdateConfig: {
+        Parallelism: 1,
+        Delay: 5_000_000_000,
+        FailureAction: "pause",
+        Monitor: 5_000_000_000,
+        MaxFailureRatio: 0,
+        Order: "stop-first",
+      },
+      RollbackConfig: {
+        Parallelism: 1,
+        Delay: 5_000_000_000,
+        FailureAction: "pause",
+        Monitor: 5_000_000_000,
+        MaxFailureRatio: 0,
+        Order: "stop-first",
+      },
+    };
+
+    let version = 11;
+    let currentSpec = liveSpec;
+    const updateBodies: unknown[] = [];
+    let contentAtUpdate: string | undefined;
+    let execs = 0;
+    const manager = createServiceManager(
+      fakeDocker({
+        listNetworks: () => [{ Id: APPS_ID, Name: "apps" }],
+        inspect: () => ({ Spec: currentSpec, Version: { Index: version } }),
+        onUpdate: async (body) => {
+          updateBodies.push(body);
+          const stored = await store.read("auth-portal");
+          contentAtUpdate = stored.files[0]?.content;
+          const nextSpec = body as Docker.ServiceSpec;
+          currentSpec = {
+            ...currentSpec,
+            TaskTemplate: nextSpec.TaskTemplate,
+          };
+          version = 12;
+        },
+        tasks: [runningTask("container-1"), runningTask("container-2")],
+        onExec: () => {
+          execs += 1;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    const next: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: '{"mode":"new"}\n' }],
+    };
+    await expect(manager.update("auth-portal", next, 11)).resolves.toEqual({ version: 12 });
+    expect(updateBodies).toHaveLength(1);
+    expect(updateBodies[0]).toMatchObject({
+      Name: "auth-portal",
+      version: 11,
+      TaskTemplate: {
+        ForceUpdate: 3,
+        ContainerSpec: {
+          Image: initial.image,
+          Env: ["PORT=3000"],
+        },
+        Networks: [{ Target: "apps", Aliases: ["auth-portal"] }],
+      },
+      Mode: { Replicated: { Replicas: 2 } },
+    });
+    expect(contentAtUpdate).toBe('{"mode":"new"}\n');
+    expect(execs).toBe(0);
+    await expect(store.read("auth-portal")).resolves.toEqual({
+      files: next.files,
+    });
+
+    // Re-applying the unchanged declared files does not force another roll.
+    await expect(manager.update("auth-portal", next, 12)).resolves.toEqual({ version: 12 });
+    expect(updateBodies).toHaveLength(1);
+    expect(execs).toBe(0);
+  });
+
+  it("updates non-task config and reloads changed files when reload is declared", async () => {
+    const target = "/etc/caddy/Caddyfile";
+    const initial: ServiceConfig = {
+      image: "caddy",
+      replicas: 1,
+      files: [{ target, content: "old\n" }],
+      reload: ["caddy", "reload"],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("caddy", initial.files, initial.reload);
+    const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("caddy") });
+
+    let version = 5;
+    let currentSpec = spec;
+    let updates = 0;
+    let updateBody: unknown;
+    const execCalls: { containerId: string; options: unknown }[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: currentSpec, Version: { Index: version } }),
+        onUpdate: (body) => {
+          updates += 1;
+          updateBody = body;
+          currentSpec = body as Docker.ServiceSpec;
+          version = 6;
+        },
+        tasks: [runningTask("container-1")],
+        onExec: (containerId, options) => {
+          execCalls.push({ containerId, options });
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    const next: ServiceConfig = {
+      ...initial,
+      labels: [{ name: "edge", value: "enabled" }],
+      files: [{ target, content: "new\n" }],
+    };
+    await expect(manager.update("caddy", next, 5)).resolves.toEqual({ version: 6 });
+    expect(updates).toBe(1);
+    expect(updateBody).toMatchObject({
+      Name: "caddy",
+      Labels: { edge: "enabled" },
+    });
+    expect(updateBody).not.toHaveProperty("TaskTemplate.ForceUpdate");
+    expect(execCalls).toHaveLength(1);
+    expect(execCalls[0]).toEqual({
+      containerId: "container-1",
+      options: expect.objectContaining({ Cmd: ["caddy", "reload"] }),
+    });
+  });
+
+  it("forces a roll when files and only non-task config change without reload", async () => {
+    const target = "/etc/auth-portal/config.json";
+    const initial: ServiceConfig = {
+      image: "auth-portal",
+      replicas: 1,
+      files: [{ target, content: '{"mode":"old"}\n' }],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("auth-portal", initial.files, initial.reload);
+    const spec = toSwarm(initial, { filesDirectory: store.filesDirectory("auth-portal") });
+
+    let version = 5;
+    let currentSpec = spec;
+    let updateBody: unknown;
+    const manager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({ Spec: currentSpec, Version: { Index: version } }),
+        onUpdate: (body) => {
+          updateBody = body;
+          currentSpec = body as Docker.ServiceSpec;
+          version = 6;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    const next: ServiceConfig = {
+      ...initial,
+      labels: [{ name: "edge", value: "enabled" }],
+      files: [{ target, content: '{"mode":"new"}\n' }],
+    };
+    await expect(manager.update("auth-portal", next, 5)).resolves.toEqual({ version: 6 });
+    expect(updateBody).toMatchObject({
+      TaskTemplate: { ForceUpdate: 1 },
+      Labels: { edge: "enabled" },
     });
   });
 

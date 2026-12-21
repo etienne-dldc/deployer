@@ -82,7 +82,7 @@ export interface ServiceConfig {
 
   /** Config files owned by the deployer, bind-mounted read-only at target. */
   files?: ServiceFile[];
-  /** Run in the live task when only files changed. */
+  /** Run in every live task when only files changed and no task roll is needed. */
   reload?: string[];
 
   healthcheck?: HealthCheck;
@@ -290,9 +290,9 @@ export interface Graph {
   schedule: {
     /** The currently persisted next scheduled run, if any. */
     current: () => ScheduledRun | null;
-    /** Declare the next scheduled run for the current run; committed on success. */
+    /** Declare the next scheduled run for the current run; committed on completion. */
     setNextRun: (input: NextRunInput) => null;
-    /** Clear the next scheduled run for the current run; committed on success. */
+    /** Clear the next scheduled run for the current run; committed on completion. */
     clearNextRun: () => null;
   };
   state: {
