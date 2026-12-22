@@ -113,6 +113,36 @@ describe("format helpers", () => {
 
     expect(filterSecrets(view, "legacy").undeclared).toEqual(["old/LEGACY"]);
     expect(filterSecrets(view, "legacy").groups).toEqual([]);
+    expect(filterSecrets(view, "value visible").groups.map((group) => group.name)).toEqual([
+      "caddy",
+      "app",
+    ]);
+    expect(filterSecrets(view, "secret hidden").groups.map((group) => group.name)).toEqual([
+      "caddy",
+      "app",
+    ]);
+  });
+
+  it("combines status filters with search queries", () => {
+    const defaults = filterSecrets(view, "", "defaults");
+    expect(defaults.groups.map((group) => group.name)).toEqual(["caddy"]);
+    expect(defaults.groups[0]?.variables.map((variable) => variable.name)).toEqual(["DOMAIN"]);
+
+    const missing = filterSecrets(view, "", "missing");
+    expect(missing.groups.map((group) => group.name)).toEqual(["caddy"]);
+    expect(missing.groups[0]?.variables.map((variable) => variable.name)).toEqual(["API_KEY"]);
+
+    expect(filterSecrets(view, "caddy", "missing").groups[0]?.variables).toHaveLength(1);
+    expect(filterSecrets(view, "caddy", "defaults").groups[0]?.variables).toHaveLength(1);
+    expect(filterSecrets(view, "app", "defaults").groups).toEqual([]);
+
+    const allWithQuery = filterSecrets(view, "generated", "all");
+    expect(allWithQuery.groups[0]?.variables.map((variable) => variable.name)).toEqual([
+      "GENERATED",
+    ]);
+
+    expect(filterSecrets(view, "legacy", "defaults").undeclared).toEqual(["old/LEGACY"]);
+    expect(filterSecrets(view, "", "all").undeclared).toEqual(["old/LEGACY", "app/EXTRA"]);
   });
 
   it("parses undeclared stored value keys into group and variable names", () => {

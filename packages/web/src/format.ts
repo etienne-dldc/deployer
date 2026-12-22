@@ -126,6 +126,8 @@ export function filterServices(
   );
 }
 
+export type SecretFilter = "all" | "defaults" | "missing";
+
 function variableMatches(
   groupName: string,
   variable: PublicSecretVariable,
@@ -138,33 +140,43 @@ function variableMatches(
     variable.description,
     secretTypeLabel(variable.type),
     secretStatusLabel(variable.status),
-    variable.secret ? "secret hidden" : "plain value visible",
+    variable.secret ? "secret hidden" : "value visible",
     variable.required ? "required" : "optional",
     variable.generate ? "generated" : undefined,
   );
 }
 
-export function filterSecrets(view: PublicSecretsView, query: string) {
+function variableMatchesFilter(variable: PublicSecretVariable, filter: SecretFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "defaults") return variable.status === "default";
+  return variable.status === "missing";
+}
+
+export function filterSecrets(
+  view: PublicSecretsView,
+  query: string,
+  filter: SecretFilter = "all",
+) {
   const needle = query.trim();
-  if (needle === "") {
+  if (needle === "" && filter === "all") {
     return { groups: view.groups, undeclared: view.undeclared };
   }
 
   const groups: PublicSecretGroup[] = [];
   for (const group of view.groups) {
-    if (matchesQuery(needle, group.name)) {
-      groups.push(group);
-      continue;
-    }
-    const variables = group.variables.filter((variable) =>
-      variableMatches(group.name, variable, needle),
+    const groupMatches = needle !== "" && matchesQuery(needle, group.name);
+    const variables = group.variables.filter(
+      (variable) =>
+        variableMatchesFilter(variable, filter) &&
+        (groupMatches || needle === "" || variableMatches(group.name, variable, needle)),
     );
     if (variables.length > 0) {
       groups.push({ ...group, variables });
     }
   }
 
-  const undeclared = view.undeclared.filter((name) => matchesQuery(needle, name));
+  const undeclared =
+    needle === "" ? view.undeclared : view.undeclared.filter((name) => matchesQuery(needle, name));
   return { groups, undeclared };
 }
 
