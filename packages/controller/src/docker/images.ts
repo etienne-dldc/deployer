@@ -32,8 +32,7 @@ export function createImageManager(
     async resolve(ref) {
       const parsed = parseImageReference(ref);
       const auth = options.dockerAuth?.authForImage(ref);
-      const stream = await pullImage(docker, ref, auth);
-      await consumePullStream(stream, ref);
+      await pullImageWithAuth(docker, ref, auth);
 
       if (parsed.digest !== undefined) {
         return `${parsed.repo}@${parsed.digest}`;
@@ -44,6 +43,16 @@ export function createImageManager(
       return `${parsed.repo}@${digest}`;
     },
   };
+}
+
+/** Pull an image with the given Docker auth and wait for the pull stream to finish. */
+export async function pullImageWithAuth(
+  docker: Docker,
+  ref: string,
+  auth: Docker.AuthConfig | undefined,
+): Promise<void> {
+  const stream = await pullImage(docker, ref, auth);
+  await consumePullStream(stream, ref);
 }
 
 function parseImageReference(ref: unknown): ParsedReference {

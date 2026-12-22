@@ -111,6 +111,40 @@ describe("ScheduleStore", () => {
     await expect(store.current()).resolves.toBeNull();
   });
 
+  it("atomically claims a due run and leaves future or missing schedules untouched", async () => {
+    await expect(store.claimDue(new Date("2026-03-01T00:00:00Z"))).resolves.toBeNull();
+    await expect(stat(store.path)).rejects.toMatchObject({ code: "ENOENT" });
+
+    store.setPending("seed", { at: "2026-03-02T00:00:00Z", reason: "nightly" });
+    await store.commitPending("seed");
+
+    await expect(store.claimDue(new Date("2026-03-01T23:59:59.999Z"))).resolves.toBeNull();
+    await expect(store.current()).resolves.toMatchObject({ at: "2026-03-02T00:00:00.000Z" });
+
+    const claimed = await store.claimDue(new Date("2026-03-02T00:00:00Z"));
+    expect(claimed).toMatchObject({
+      at: "2026-03-02T00:00:00.000Z",
+      reason: "nightly",
+      declaredByRunId: "seed",
+    });
+    await expect(store.current()).resolves.toBeNull();
+    await expect(store.claimDue(new Date("2026-03-02T00:00:00Z"))).resolves.toBeNull();
+  });
+
+  it("lets only one concurrent claim win a due schedule", async () => {
+    store.setPending("seed", { at: "2026-03-02T00:00:00Z" });
+    await store.commitPending("seed");
+
+    const results = await Promise.all([
+      store.claimDue(new Date("2026-03-02T00:00:00Z")),
+      store.claimDue(new Date("2026-03-02T00:00:00Z")),
+      store.claimDue(new Date("2026-03-02T00:00:00Z")),
+    ]);
+    expect(results.filter((result) => result !== null)).toHaveLength(1);
+    expect(results[0]).toMatchObject({ at: "2026-03-02T00:00:00.000Z" });
+    await expect(store.current()).resolves.toBeNull();
+  });
+
   it("supports explicit operator clear and serializes concurrent writes", async () => {
     await Promise.all([
       (async () => {

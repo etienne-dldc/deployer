@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-web",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Static management web app for @dldc/deployer",
   "license": "MIT",

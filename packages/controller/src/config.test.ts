@@ -17,7 +17,9 @@ describe("loadConfig", () => {
       dockerSocket: "/var/run/docker.sock",
       dockerConfigPath: "/root/.docker/config.json",
       runnerImage: "deployer-runner-base:dev",
-      runTimeoutMs: 120_000,
+      runTimeoutMs: 600_000,
+      schedulePollIntervalMs: 30_000,
+      jobTimeoutMs: 600_000,
     });
   });
 
@@ -62,5 +64,26 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_RUN_TIMEOUT_MS: "0" })).toThrow(
       "Invalid DEPLOYER_RUN_TIMEOUT_MS",
     );
+  });
+
+  it("reads the job timeout cap", () => {
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_JOB_TIMEOUT_MS: "9000" }).jobTimeoutMs,
+    ).toBe(9000);
+    expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_JOB_TIMEOUT_MS: "nope" })).toThrow(
+      "Invalid DEPLOYER_JOB_TIMEOUT_MS",
+    );
+  });
+
+  it("reads the schedule poll interval", () => {
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_SCHEDULE_POLL_INTERVAL_MS: "1500",
+      }).schedulePollIntervalMs,
+    ).toBe(1500);
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_SCHEDULE_POLL_INTERVAL_MS: "nope" }),
+    ).toThrow("Invalid DEPLOYER_SCHEDULE_POLL_INTERVAL_MS");
   });
 });

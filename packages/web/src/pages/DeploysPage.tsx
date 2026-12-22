@@ -125,8 +125,8 @@ export function DeploysPage() {
           <div {...stylex.props(styles.pageHeadingGroup)}>
             <Heading level={2}>Next scheduled run</Heading>
             <Text as="p" color="secondary">
-              Declared by a run when it finishes. The controller persists this value but does not
-              trigger a run automatically yet.
+              Declared by a run when it finishes. When due, the controller claims this schedule and
+              redeploys the last stored package automatically.
             </Text>
           </div>
           {nextRun === null ? null : (
@@ -397,8 +397,8 @@ export function DeploysPage() {
           title="Clear the next scheduled run?"
           description={
             <span>
-              Remove the persisted next scheduled run? The controller does not trigger scheduled
-              runs automatically, and package runs can declare a new one on their next completion.
+              Remove the persisted next scheduled run so the controller will not trigger it when
+              due? Package runs can declare a new one on their next completion.
             </span>
           }
           confirmLabel="Clear scheduled run"

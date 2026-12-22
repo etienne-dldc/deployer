@@ -38,6 +38,9 @@ describe("createHarness", () => {
         if (path.join(".") === "Graph.service.create") return { version: 1 } as never;
         if (path.join(".") === "Graph.network.ensure") return true as never;
         if (path.join(".") === "Graph.image.resolve") return "nginx@sha256:abc" as never;
+        if (path.join(".") === "Graph.job.run") {
+          return { exitCode: 0, output: "done\n" } as never;
+        }
         if (path.join(".") === "Graph.secrets.ensure") {
           return {
             values: [
@@ -88,6 +91,18 @@ describe("createHarness", () => {
     await expect(harness.context.service.setObsolete(["old"])).resolves.toBeNull();
     await expect(harness.context.network.ensure("apps")).resolves.toBe(true);
     await expect(harness.context.image.resolve("nginx:latest")).resolves.toBe("nginx@sha256:abc");
+    const jobOptions = {
+      image: "alpine:3.22",
+      command: ["sh", "-c", "echo done"],
+      env: [{ name: "TOKEN", value: "secret" }],
+      networks: [{ name: "apps" }],
+      mounts: [{ type: "bind" as const, source: "/src/data/app", target: "/data" }],
+      timeoutMs: 5000,
+    };
+    await expect(harness.context.job.run(jobOptions)).resolves.toEqual({
+      exitCode: 0,
+      output: "done\n",
+    });
     const registryCredentials = { username: "gh-user", password: "gh-token" };
     await expect(
       harness.context.registry.login("ghcr.io", registryCredentials),
@@ -141,6 +156,7 @@ describe("createHarness", () => {
       { path: ["Graph", "service", "setObsolete"], args: [["old"]] },
       { path: ["Graph", "network", "ensure"], args: ["apps", {}] },
       { path: ["Graph", "image", "resolve"], args: ["nginx:latest"] },
+      { path: ["Graph", "job", "run"], args: [jobOptions] },
       { path: ["Graph", "registry", "login"], args: ["ghcr.io", registryCredentials] },
       {
         path: ["Graph", "secrets", "ensure"],

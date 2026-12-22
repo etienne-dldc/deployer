@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-cli",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Deploy a package to @dldc/deployer — the code-as-deployment engine for Docker Swarm",
   "keywords": [
     "cli",

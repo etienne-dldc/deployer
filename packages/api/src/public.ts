@@ -198,7 +198,7 @@ export interface PublicGraph {
     ) => MutationResult<PublicServiceBackupState>;
   };
   schedule: {
-    /** The persisted next scheduled run; the controller does not trigger it yet. */
+    /** The persisted next scheduled run; the controller scheduler triggers due runs automatically. */
     get: () => QueryResult<PublicScheduleState>;
     /** Clear the persisted next scheduled run. */
     clear: () => MutationResult<PublicScheduleState>;

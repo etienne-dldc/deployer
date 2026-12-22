@@ -11,6 +11,7 @@ import { BackupStore } from "../backup/store.ts";
 import { createDockerAuthStore } from "../docker/auth.ts";
 import { createDockerClient } from "../docker/client.ts";
 import { createImageManager } from "../docker/images.ts";
+import { createJobManager } from "../docker/jobs.ts";
 import { createNetworkManager } from "../docker/networks.ts";
 import { createServiceManager, type ServiceManager } from "../docker/services.ts";
 import { ScheduleStore } from "../schedule/store.ts";
@@ -72,6 +73,9 @@ describe.skipIf(!enabled)("docker integration", () => {
     const state = new StateStore(dataDir);
     const networks = createNetworkManager(docker);
     const images = createImageManager(docker);
+    const jobs = createJobManager(docker, {
+      runnerImage: process.env.DEPLOYER_RUNNER_IMAGE ?? "deployer-runner-base:dev",
+    });
     const dockerAuth = createDockerAuthStore(join(dataDir, "docker-config.json"));
     const { engine } = createDeployerEngine(
       services,
@@ -80,6 +84,7 @@ describe.skipIf(!enabled)("docker integration", () => {
       networks,
       images,
       dockerAuth,
+      jobs,
       backups,
       schedule,
       state,

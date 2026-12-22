@@ -1,9 +1,10 @@
 import type Docker from "dockerode";
 import { chmod, mkdir } from "node:fs/promises";
+import { JOB_LABEL, RUN_CONTAINER_PREFIX, RUN_LABEL } from "../docker/container-labels.ts";
+import { MultiplexedDecoder } from "../docker/output.ts";
 
-export const RUN_LABEL = "com.deployer.run";
-export const RUN_CONTAINER_PREFIX = "deployer-run-";
-export const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+export { RUN_CONTAINER_PREFIX, RUN_LABEL };
+export const DEFAULT_RUN_TIMEOUT_MS = 600_000;
 
 const MEMORY_LIMIT_BYTES = 512 * 1024 * 1024;
 const NANO_CPUS = 1_000_000_000;
@@ -105,23 +106,27 @@ export async function runDeployContainer(
   }
 }
 
-/** Remove containers left behind by a controller crash. */
+/** Remove run and job containers left behind by a controller crash. */
 export async function removeOrphanRuns(docker: Docker): Promise<number> {
-  const containers = await docker.listContainers({
-    all: true,
-    filters: { label: [RUN_LABEL] },
-  });
+  const [runs, jobs] = await Promise.all([
+    docker.listContainers({ all: true, filters: { label: [RUN_LABEL] } }),
+    docker.listContainers({ all: true, filters: { label: [JOB_LABEL] } }),
+  ]);
+  const ids = new Set<string>();
+  for (const container of [...runs, ...jobs]) {
+    if (typeof container.Id === "string" && container.Id !== "") ids.add(container.Id);
+  }
 
   await Promise.all(
-    containers.map((container) =>
+    [...ids].map((id) =>
       docker
-        .getContainer(container.Id)
+        .getContainer(id)
         .remove({ force: true })
         .catch(() => undefined),
     ),
   );
 
-  return containers.length;
+  return ids.size;
 }
 
 async function waitWithTimeout(
@@ -146,45 +151,5 @@ async function waitWithTimeout(
     return { exitCode: outcome, timedOut: false };
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/**
- * Docker multiplexes stdout and stderr into frames when a container has no TTY:
- * an 8-byte header (stream type, 3 zero bytes, big-endian size) then the payload.
- */
-class MultiplexedDecoder {
-  readonly #onOutput: ((text: string) => void) | undefined;
-  #pending: Buffer = Buffer.alloc(0);
-
-  constructor(onOutput: ((text: string) => void) | undefined) {
-    this.#onOutput = onOutput;
-  }
-
-  push(chunk: Buffer): void {
-    this.#pending = this.#pending.length === 0 ? chunk : Buffer.concat([this.#pending, chunk]);
-
-    for (;;) {
-      if (this.#pending.length < 8) return;
-
-      const type = this.#pending[0];
-      if (type !== 0 && type !== 1 && type !== 2) {
-        // Not a multiplexed frame: emit as-is rather than losing output.
-        this.emit(this.#pending.toString("utf8"));
-        this.#pending = Buffer.alloc(0);
-        return;
-      }
-
-      const size = this.#pending.readUInt32BE(4);
-      if (this.#pending.length < 8 + size) return;
-
-      const payload = this.#pending.subarray(8, 8 + size);
-      this.#pending = this.#pending.subarray(8 + size);
-      this.emit(payload.toString("utf8"));
-    }
-  }
-
-  private emit(text: string): void {
-    if (text !== "") this.#onOutput?.(text);
   }
 }

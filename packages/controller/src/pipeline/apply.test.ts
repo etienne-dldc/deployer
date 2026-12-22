@@ -20,7 +20,7 @@ const runDeployContainer = vi.hoisted(() =>
 );
 
 vi.mock("./run.ts", () => ({
-  DEFAULT_RUN_TIMEOUT_MS: 120_000,
+  DEFAULT_RUN_TIMEOUT_MS: 600_000,
   runDeployContainer,
 }));
 

@@ -58,11 +58,11 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 ```
 
 `DeployContext` is the artifact's whole runtime: service calls, waits, logs,
-secrets, image resolution and private-registry login, generic namespaced JSON
-package state (`state`), backup/restore metadata (`backup`), the next scheduled
-run (`schedule`), `equal`, the run identity, `packageDir`, and asset access
-(`readAsset`, `readTextAsset`, `listAssets`, resolved against the package root
-so bundling never moves them).
+secrets, image resolution and private-registry login, one-shot job containers
+(`job`), generic namespaced JSON package state (`state`), backup/restore
+metadata (`backup`), the next scheduled run (`schedule`), `equal`, the run
+identity, `packageDir`, and asset access (`readAsset`, `readTextAsset`,
+`listAssets`, resolved against the package root so bundling never moves them).
 
 Rules enforced by both the CLI and the controller:
 
@@ -105,7 +105,9 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update (runtime `ctx.registry.login` credentials overlay it); a missing or invalid file means no file auth |
 | `DEPLOYER_RUNNER_IMAGE` | `deployer-runner-base:dev` | Image that runs deploy packages and one-shot bind-mount directory helpers; must exist on the host |
-| `DEPLOYER_RUN_TIMEOUT_MS` | `120000` | Wall-clock cap for one deploy run |
+| `DEPLOYER_RUN_TIMEOUT_MS` | `600000` | Wall-clock cap for one deploy run (10 minutes) |
+| `DEPLOYER_JOB_TIMEOUT_MS` | `600000` | Controller-wide cap for one `ctx.job.run` container (10 minutes) |
+| `DEPLOYER_SCHEDULE_POLL_INTERVAL_MS` | `30000` | Polling cadence for due `ctx.schedule.setNextRun` declarations |
 
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
 controller and in run containers: the controller hands Swarm bind mounts of
@@ -133,8 +135,9 @@ Selecting a run opens its full log in a scrollable viewer; while any run is
 active, the list and selected detail poll every few seconds so status and logs
 update live, then stop polling once idle. A **Next scheduled run** card shows the
 persisted `schedule.json` value with a confirm-guarded **Clear scheduled run**
-action (the controller does not trigger it automatically yet). The page includes
-loading, empty, error, and retry states. Deploy logs are stored under
+action; when the time arrives the controller claims the due schedule and
+redeploys the last stored package. The page includes loading, empty, error, and
+retry states. Deploy logs are stored under
 `DEPLOYER_DATA_DIR/runs` and may contain sensitive deployment output, so treat
 access to the page and API accordingly.
 
@@ -254,7 +257,7 @@ run id, invalid backup metadata or an invalid schedule) are
 | `backups.list()` | Sorted persisted per-service backup/restore metadata, same as `GET /api/backups`. |
 | `backups.get(service)` | One service's `{ service, lastBackup, lastRestore }`; unknown services return `404`. |
 | `backups.recordBackup(service, snapshot)` / `recordRestore` | Record completed user-owned backup/restore metadata, same as the REST `PUT` routes. |
-| `schedule.get()` | The persisted `{ nextRun }` (or `{ nextRun: null }`); the controller does not trigger it yet. |
+| `schedule.get()` | The persisted `{ nextRun }` (or `{ nextRun: null }`); the controller scheduler triggers due runs automatically. |
 | `schedule.clear()` | Clear the persisted next scheduled run and return `{ nextRun: null }`. |
 
 **Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
@@ -304,7 +307,7 @@ The controller then:
    artifact tree, so `git show` is the record;
 3. runs the runner image once with the package mounted read-only at `/deploy`:
    no network, no Docker socket, read-only root, `--cap-drop ALL`, non-root,
-   512 MB, 1 CPU, 120 s;
+   512 MB, 1 CPU, 600 s (configurable with `DEPLOYER_RUN_TIMEOUT_MS`);
 4. revokes the per-run token, persists the final run record and log under
    `$DEPLOYER_DATA_DIR/runs/`, and returns the log.
 
@@ -555,9 +558,21 @@ method leaves the previous schedule untouched. The committed value includes
 as `nextRun` (and in `deploys.list`/`deploys.get`). Only one next run is
 persisted; a later completed declaration replaces it.
 
-**Limit:** the controller persists and exposes the next scheduled run but does
-**not** run a scheduler daemon or trigger anything at `at`. An external cron,
-CI job or operator must read the value and trigger a redeploy/deploy.
+**Automatic triggering:** the controller runs an in-process scheduler that
+polls `schedule.json` every `DEPLOYER_SCHEDULE_POLL_INTERVAL_MS` (default
+`30000` ms), plus once on startup. When `nextRun.at` is due (`at <= now`), the
+scheduler atomically claims and clears the persisted schedule in one serialized
+read-modify-write **before** triggering a redeploy, so overlapping ticks,
+restarts or multiple timers cannot fire the same occurrence twice. It then
+re-runs the last stored package through the same serialized apply queue and
+internal `redeploy` path as `redeploy.last()`/`POST /api/redeploy` (no package
+is re-sent), so scheduled and manual runs never overlap. A package can declare
+the next occurrence from that run; declarations committed on failed or
+timed-out runs behave as above. If there is no deploy history or the redeploy
+fails, the error is logged and the claimed occurrence is **not** retried, so
+there is no tight retry loop; manual action or a later package declaration is
+required to schedule again. Only one controller should own a given
+`DEPLOYER_DATA_DIR` (the claim is serialized within the controller process).
 
 | Method | Path | Behavior |
 | --- | --- | --- |
@@ -626,6 +641,64 @@ repeatable `--meta name=value`; they send JSON to the authenticated REST
 endpoints. `DEPLOYER_URL` and `DEPLOYER_TOKEN_FILE` override the controller URL
 and token path. The CLI only records metadata; it does not perform backups or
 restores.
+
+### One-shot jobs
+
+`ctx.job.run({ image, command, env?, networks?, mounts?, labels?, timeoutMs? })`
+runs one ephemeral Docker **container** (not a Swarm service) and waits for it
+to exit. It is intended for finite work such as database dumps, SQLite
+snapshots, uploads or maintenance scripts, without deploying a long-lived
+helper service.
+
+- `image` is required and must be non-empty without whitespace. If the image is
+  not present locally, the controller pulls it using the same registry
+  credentials as `ctx.image.resolve` and Swarm service auth (host Docker config
+  overlaid by `ctx.registry.login`).
+- `command` is an array of arguments passed as the container CMD, keeping the
+  image ENTRYPOINT (`docker run`/Compose semantics). It defaults to the image's
+  own CMD when omitted.
+- `env` is `[{ name, value }]` (duplicate/empty names are rejected). Values are
+  passed to the container as environment variables; the controller never logs
+  env values or command arguments, and errors mention only the image and exit
+  code/timeout.
+- `labels` is `[{ name, value }]`; names starting with `com.deployer.` are
+  reserved. The controller adds `com.deployer.run` and `com.deployer.job` so
+  orphan cleanup removes leftovers after a crash.
+- `networks` uses the same `{ name, aliases? }` shape as a service. Names are
+  validated as Docker-safe names; the container attaches to the first network
+  as its `NetworkMode` and to every requested network/alias. With no networks
+  the container uses Docker's default bridge (so outbound internet works, for
+  example for an S3 upload); it does not join Swarm DNS unless a network is
+  requested. Swarm overlay networks must be created with `attachable: true`
+  (`ctx.network.ensure(name, { attachable: true })`) for standalone job
+  containers to join them.
+- `mounts` uses the same `{ type: "bind" | "volume", source, target, readOnly? }`
+  shape as a service. Targets must be absolute and normalized. Bind sources are
+  validated like service binds (absolute, normalized, no NUL) and missing host
+  directories are created with the same one-shot runner-image helper (mode
+  `0777`) before the job starts, so non-root job UIDs can write staging folders.
+- `timeoutMs` is an optional positive integer wall-clock cap. The default
+  per-job timeout is 300 000 ms (5 minutes); the effective timeout is always
+  clamped to `DEPLOYER_JOB_TIMEOUT_MS` (default 600 000 ms). The deploy run
+  itself has a separate `DEPLOYER_RUN_TIMEOUT_MS` (default 600 000 ms).
+- stdout/stderr are streamed line-by-line into the deploy run log at `info`
+  level and returned as `{ exitCode, output }`. Captured `output` is bounded to
+  256 KiB with a truncation marker; the log still receives every line. A
+  non-zero exit or timeout rejects with a clear error, and the container is
+  always removed in `finally` (killed on timeout), whether the job succeeds,
+  fails or times out. Startup orphan cleanup removes both leftover run
+  containers and leftover job containers.
+
+```ts
+const result = await ctx.job.run({
+  image: "rclone/rclone:1.76.1",
+  command: ["sh", "-eu", "-c", "rclone copy /backup backup:my-bucket/backups"],
+  env: [{ name: "RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY", value: secret }],
+  mounts: [{ type: "bind", source: "/src/data/backups", target: "/backup" }],
+  timeoutMs: 120_000,
+});
+ctx.log.info(`job exited ${result.exitCode}`);
+```
 
 ### Networks and images
 
@@ -916,11 +989,11 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.6.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.7.0 redeploy \
      --message "after secrets"
    ```
 
-   Or push again / trigger the scheduled redeploy. The apply succeeds once all
+   Or push again / wait for the scheduled redeploy. The apply succeeds once all
    required secrets are present.
 
 ## Docker
@@ -1015,7 +1088,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.6.0 && git push origin v0.6.0
+git tag v0.7.0 && git push origin v0.7.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1023,8 +1096,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.6.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.6.0 --help
+npm view @dldc/deployer-cli@0.7.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.7.0 --help
 npm audit signatures
 ```
 
@@ -1042,7 +1115,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.6.0` for both packages with provenance.
+`0.7.0` for both packages with provenance.
 
 ## Design
 

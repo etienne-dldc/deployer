@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeQuery, q } from "./client.ts";
 import type {
+  JobRunOptions,
   NetworkEnsureOptions,
   SecretDeclarationEntry,
   ServiceConfig,
@@ -15,6 +16,7 @@ import { PROTOCOL_VERSION } from "./protocol.ts";
 import { BackupStore } from "../backup/store.ts";
 import { createDockerAuthStore, type DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
+import type { JobManager, JobRunContext } from "../docker/jobs.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import { ScheduleStore } from "../schedule/store.ts";
@@ -80,6 +82,17 @@ class FakeImages implements ImageManager {
   }
 }
 
+class FakeJobs implements JobManager {
+  readonly calls: { options: JobRunOptions; runId: string }[] = [];
+  result = { exitCode: 0, output: "job output\n" };
+
+  async run(options: JobRunOptions, context: JobRunContext) {
+    this.calls.push({ options, runId: context.runId });
+    context.log("info", "from job");
+    return this.result;
+  }
+}
+
 const hello: ServiceConfig = {
   image: "traefik/whoami:v1.10",
   replicas: 1,
@@ -100,6 +113,7 @@ describe("internal socket", () => {
   let state: StateStore;
   let networks: FakeNetworks;
   let images: FakeImages;
+  let jobs: FakeJobs;
   let dockerAuth: DockerAuthStore;
   let token: string;
   let options: { socket: string; token: string };
@@ -116,6 +130,7 @@ describe("internal socket", () => {
     state = new StateStore(directory);
     networks = new FakeNetworks();
     images = new FakeImages();
+    jobs = new FakeJobs();
     dockerAuth = createDockerAuthStore(join(directory, "docker-config.json"));
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
@@ -128,6 +143,7 @@ describe("internal socket", () => {
       networks,
       images,
       dockerAuth,
+      jobs,
       backups,
       schedule,
       state,
@@ -448,6 +464,27 @@ describe("internal socket", () => {
     ).rejects.toThrow("out of sequence");
   });
 
+  it("routes job.run with the current run identity", async () => {
+    const log = vi.fn();
+    const jobToken = tokens.mint({ id: "run-2", commit: "beef", log });
+    const jobOptions = { socket: socketPath, token: jobToken };
+    const input: JobRunOptions = {
+      image: "alpine:3.22",
+      command: ["echo", "hello"],
+      env: [{ name: "TOKEN", value: "secret" }],
+      networks: [{ name: "apps" }],
+      mounts: [{ type: "bind", source: "/src/data/app", target: "/data", readOnly: true }],
+      timeoutMs: 5000,
+    };
+
+    await expect(executeQuery(q.Graph.job.run(input), jobOptions)).resolves.toEqual({
+      exitCode: 0,
+      output: "job output\n",
+    });
+    expect(jobs.calls).toEqual([{ options: input, runId: "run-2" }]);
+    expect(log).toHaveBeenCalledWith("info", "from job");
+  });
+
   it("validates arguments against the graph", async () => {
     await expect(
       executeQuery(q.Graph.service.inspect(42 as unknown as string), options),
@@ -482,6 +519,7 @@ describe("internal socket", () => {
       networks,
       images,
       dockerAuth,
+      jobs,
       backups,
       schedule,
       state,

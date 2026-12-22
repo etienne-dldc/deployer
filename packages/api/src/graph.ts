@@ -92,6 +92,27 @@ export interface ServiceConfig {
   stopGracePeriodMs?: number;
 }
 
+export interface JobRunOptions {
+  image: string;
+  /** Arguments for the image's entrypoint, like `docker run` (keeps ENTRYPOINT). */
+  command?: string[];
+  /** Environment variables passed to the job container. Values are never logged. */
+  env?: EnvVar[];
+  labels?: Label[];
+  /** Optional Swarm/overlay networks to attach the job container to. */
+  networks?: ServiceNetwork[];
+  /** Host bind or named volume mounts, same shape as `ServiceConfig.mounts`. */
+  mounts?: ServiceMount[];
+  /** Optional wall-clock cap; clamped to the controller's job timeout cap. */
+  timeoutMs?: number;
+}
+
+export interface JobRunResult {
+  exitCode: number;
+  /** Captured stdout/stderr (bounded); output is also streamed to the run log. */
+  output: string;
+}
+
 export interface ServiceState {
   name: string;
   config: ServiceConfig;
@@ -272,6 +293,10 @@ export interface Graph {
   };
   image: {
     resolve: (ref: string) => string;
+  };
+  job: {
+    /** Run one ephemeral container, wait for it, stream output, then remove it. */
+    run: (options: JobRunOptions) => JobRunResult;
   };
   registry: {
     /** Register in-memory credentials for a private registry. */

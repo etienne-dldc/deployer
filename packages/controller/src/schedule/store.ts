@@ -100,9 +100,8 @@ export function parseScheduledRun(value: unknown, label: string): ScheduledRun |
  * Runs stage `setNextRun`/`clearNextRun` calls under their run id. The apply
  * pipeline commits a pending declaration whenever the run completes, including
  * failed and timed-out runs; runs that never called either method leave the
- * persisted schedule untouched. The controller does not trigger scheduled runs
- * itself; this store only records and exposes the next-run value for an
- * external scheduler.
+ * persisted schedule untouched. The controller scheduler polls this store and
+ * atomically claims due schedules with `claimDue` before triggering a redeploy.
  */
 export class ScheduleStore {
   readonly rootDir: string;
@@ -135,6 +134,27 @@ export class ScheduleStore {
   async clear(): Promise<ScheduledRun | null> {
     await this.#file.write(null);
     return null;
+  }
+
+  /**
+   * Atomically claim and clear a due persisted run.
+   *
+   * When the persisted `nextRun.at` is at or before `now`, this clears
+   * `schedule.json` and returns the claimed declaration in one serialized
+   * read-modify-write. Otherwise it leaves the file untouched and returns
+   * `null`. Claiming before triggering ensures concurrent timer ticks or a
+   * controller restart cannot fire the same occurrence twice.
+   */
+  async claimDue(now: Date): Promise<ScheduledRun | null> {
+    let claimed: ScheduledRun | null = null;
+    await this.#file.update((current) => {
+      if (current === null || Date.parse(current.at) > now.getTime()) {
+        return current;
+      }
+      claimed = current;
+      return null;
+    });
+    return cloneScheduledRun(claimed);
   }
 
   /** Stage a run's next-run declaration; `null` clears the schedule. */

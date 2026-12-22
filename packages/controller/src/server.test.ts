@@ -21,7 +21,9 @@ const baseConfig: Config = {
   dockerSocket: "/var/run/docker.sock",
   dockerConfigPath: "/root/.docker/config.json",
   runnerImage: "deployer-runner-base:dev",
-  runTimeoutMs: 120_000,
+  runTimeoutMs: 600_000,
+  schedulePollIntervalMs: 30_000,
+  jobTimeoutMs: 600_000,
 };
 
 const success: ApplyHandler = async () => ({

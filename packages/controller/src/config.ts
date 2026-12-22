@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { DEFAULT_SCHEDULER_POLL_INTERVAL_MS } from "./schedule/scheduler.ts";
 
 export interface Config {
   port: number;
@@ -27,6 +28,10 @@ export interface Config {
   runnerImage: string;
   /** Wall-clock cap for one deploy run. */
   runTimeoutMs: number;
+  /** Polling cadence for due `ctx.schedule.setNextRun` declarations. */
+  schedulePollIntervalMs: number;
+  /** Controller-wide wall-clock cap for one `ctx.job.run` container. */
+  jobTimeoutMs: number;
 }
 
 const DEFAULT_PORT = 8787;
@@ -35,7 +40,8 @@ const DEFAULT_ROOT_DIR = ".deployer";
 const DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock";
 const DEFAULT_DOCKER_CONFIG = "/root/.docker/config.json";
 const DEFAULT_RUNNER_IMAGE = "deployer-runner-base:dev";
-const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+const DEFAULT_RUN_TIMEOUT_MS = 600_000;
+const DEFAULT_JOB_TIMEOUT_MS = 600_000;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const publicToken = env.DEPLOYER_TOKEN;
@@ -54,18 +60,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dockerSocket: env.DOCKER_SOCKET?.trim() || DEFAULT_DOCKER_SOCKET,
     dockerConfigPath: env.DEPLOYER_DOCKER_CONFIG?.trim() || DEFAULT_DOCKER_CONFIG,
     runnerImage: env.DEPLOYER_RUNNER_IMAGE?.trim() || DEFAULT_RUNNER_IMAGE,
-    runTimeoutMs: parsePositive(env.DEPLOYER_RUN_TIMEOUT_MS, DEFAULT_RUN_TIMEOUT_MS),
+    runTimeoutMs: parsePositive(
+      env.DEPLOYER_RUN_TIMEOUT_MS,
+      DEFAULT_RUN_TIMEOUT_MS,
+      "DEPLOYER_RUN_TIMEOUT_MS",
+    ),
+    schedulePollIntervalMs: parsePositive(
+      env.DEPLOYER_SCHEDULE_POLL_INTERVAL_MS,
+      DEFAULT_SCHEDULER_POLL_INTERVAL_MS,
+      "DEPLOYER_SCHEDULE_POLL_INTERVAL_MS",
+    ),
+    jobTimeoutMs: parsePositive(
+      env.DEPLOYER_JOB_TIMEOUT_MS,
+      DEFAULT_JOB_TIMEOUT_MS,
+      "DEPLOYER_JOB_TIMEOUT_MS",
+    ),
   };
 }
 
-function parsePositive(raw: string | undefined, fallback: number): number {
+function parsePositive(raw: string | undefined, fallback: number, name: string): number {
   if (raw === undefined || raw.trim() === "") {
     return fallback;
   }
 
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1) {
-    throw new Error(`Invalid DEPLOYER_RUN_TIMEOUT_MS=${JSON.stringify(raw)}`);
+    throw new Error(`Invalid ${name}=${JSON.stringify(raw)}`);
   }
 
   return value;

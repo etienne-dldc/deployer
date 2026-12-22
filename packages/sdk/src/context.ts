@@ -2,6 +2,8 @@ import type {
   BackupMetadataEntry,
   BackupSnapshot,
   BackupSnapshotInput,
+  JobRunOptions,
+  JobRunResult,
   NextRunInput,
   RegistryCredentials,
   RunInfo,
@@ -19,6 +21,8 @@ export type {
   BackupMetadataEntry,
   BackupSnapshot,
   BackupSnapshotInput,
+  JobRunOptions,
+  JobRunResult,
   NextRunInput,
   RegistryCredentials,
   ScheduledRun,
@@ -97,6 +101,27 @@ export interface DeployImageApi {
   resolve(ref: string): Promise<string>;
 }
 
+/**
+ * One-shot containers, run by the controller on behalf of a deploy run.
+ *
+ * A job is an ephemeral container (not a Swarm service) with the requested
+ * image, command, env, networks and mounts. Its output is streamed into the
+ * run log; non-zero exit codes and timeouts reject the call. The container is
+ * always removed afterwards, including on failure or timeout.
+ */
+export interface DeployJobApi {
+  /**
+   * Run one ephemeral container and wait for it to exit.
+   *
+   * `command` replaces the image CMD and keeps ENTRYPOINT (`docker run`
+   * semantics). Env values are never logged. Bind mount sources are validated
+   * like service binds and missing host directories are created first. The
+   * effective timeout is the smaller of `options.timeoutMs` and the
+   * controller's job timeout cap.
+   */
+  run(options: JobRunOptions): Promise<JobRunResult>;
+}
+
 export interface DeployRegistryApi {
   /**
    * Register private-registry credentials for this controller process.
@@ -161,7 +186,8 @@ export interface DeployBackupApi {
 
 /**
  * Persist the next scheduled run declared by this run when the run completes,
- * including failed or timed-out runs.
+ * including failed or timed-out runs. The controller scheduler claims due
+ * schedules and redeploys the last stored package automatically.
  */
 export interface DeployScheduleApi {
   /** The currently persisted next scheduled run, if any. */
@@ -191,6 +217,7 @@ export interface DeployContext {
   readonly network: DeployNetworkApi;
   readonly secrets: DeploySecretsApi;
   readonly image: DeployImageApi;
+  readonly job: DeployJobApi;
   readonly registry: DeployRegistryApi;
   readonly state: DeployStateApi;
   readonly backup: DeployBackupApi;

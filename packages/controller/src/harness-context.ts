@@ -5,6 +5,8 @@ import type {
   DeployContext,
   DeployLogger,
   DeployServiceApi,
+  JobRunOptions,
+  JobRunResult,
   LogLevel,
   NextRunInput,
   RegistryCredentials,
@@ -100,6 +102,10 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
     },
     image: {
       resolve: (ref) => options.call<string>(["Graph", "image", "resolve"], [ref]),
+    },
+    job: {
+      run: (jobOptions: JobRunOptions) =>
+        options.call<JobRunResult>(["Graph", "job", "run"], [jobOptions]),
     },
     registry: {
       login: (serverAddress: string, credentials: RegistryCredentials) =>

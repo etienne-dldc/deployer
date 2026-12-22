@@ -5,6 +5,7 @@ import type { Graph } from "@dldc/deployer-api";
 import type { BackupStore } from "../backup/store.ts";
 import type { DockerAuthStore } from "../docker/auth.ts";
 import type { ImageManager } from "../docker/images.ts";
+import type { JobManager } from "../docker/jobs.ts";
 import type { NetworkManager } from "../docker/networks.ts";
 import type { ServiceManager } from "../docker/services.ts";
 import type { ScheduleStore } from "../schedule/store.ts";
@@ -40,6 +41,7 @@ export function createDeployerEngine(
   networks: NetworkManager,
   images: ImageManager,
   dockerAuth: DockerAuthStore,
+  jobs: JobManager,
   backups: BackupStore,
   schedule: ScheduleStore,
   state: StateStore = new StateStore(backups.rootDir),
@@ -56,6 +58,7 @@ export function createDeployerEngine(
       networks,
       images,
       dockerAuth,
+      jobs,
       backups,
       schedule,
       state,

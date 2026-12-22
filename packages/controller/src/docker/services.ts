@@ -1,11 +1,11 @@
 import type Docker from "dockerode";
-import { posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ServiceConfig, ServiceFile, ServiceState, ServiceVersion } from "@dldc/deployer-sdk";
 import { equal } from "../internal/equal.ts";
 import { ServiceFileStore } from "../service/files.ts";
 import { fromSwarm, toSwarm } from "../service/spec.ts";
 import type { DockerAuthStore } from "./auth.ts";
+import { bindMountSources, ensureBindMountSources } from "./binds.ts";
 import { execInService } from "./reload.ts";
 
 export const DEFAULT_CONVERGE_TIMEOUT_MS = 60_000;
@@ -112,45 +112,13 @@ export function createServiceManager(
     return resolved;
   }
 
-  async function ensureBindMountSources(config: ServiceConfig): Promise<void> {
-    const sources = bindMountSources(config);
-    const pending = sources.filter((source) => !ensuredBindSources.has(source));
-    if (pending.length === 0) return;
-
-    try {
-      const helper = await docker.createContainer({
-        Image: options.runnerImage,
-        Cmd: [
-          "sh",
-          "-c",
-          'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
-          "sh",
-          ...pending.map((source) => `/host${source}`),
-        ],
-        User: "0:0",
-        HostConfig: {
-          NetworkMode: "none",
-          Binds: ["/:/host:rw"],
-        },
-      });
-      try {
-        await helper.start();
-        const result = await helper.wait();
-        if (result.StatusCode !== 0) {
-          throw new Error(`mkdir helper exited with status ${String(result.StatusCode)}`);
-        }
-      } finally {
-        await helper.remove({ force: true }).catch(() => undefined);
-      }
-    } catch (error) {
-      throw new Error(
-        `failed to create bind mount source directories on the host (${pending.join(", ")}): ${errorText(error)}`,
-      );
-    }
-
-    for (const source of pending) {
-      ensuredBindSources.add(source);
-    }
+  async function ensureServiceBindMountSources(config: ServiceConfig): Promise<void> {
+    await ensureBindMountSources(
+      docker,
+      options.runnerImage,
+      bindMountSources(config.mounts),
+      ensuredBindSources,
+    );
   }
 
   async function inspectLive(name: string): Promise<Docker.Service | null> {
@@ -227,7 +195,7 @@ export function createServiceManager(
     async create(name, config) {
       const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
       const auth = options.dockerAuth?.authForImage(config.image);
-      await ensureBindMountSources(config);
+      await ensureServiceBindMountSources(config);
       await files.write(name, config.files, config.reload);
       if (auth === undefined) {
         await docker.createService({ Name: name, ...spec });
@@ -288,7 +256,7 @@ export function createServiceManager(
         await files.write(name, config.files, config.reload);
         return { version: liveVersion };
       } else {
-        await ensureBindMountSources(config);
+        await ensureServiceBindMountSources(config);
         await files.write(name, config.files, config.reload);
       }
 
@@ -377,31 +345,6 @@ export function createServiceManager(
       running: tasks.filter((task) => task.Status?.State === "running").length,
     };
   }
-}
-
-function bindMountSources(config: ServiceConfig): string[] {
-  const sources = new Set<string>();
-  for (const mount of config.mounts ?? []) {
-    if (mount.type !== "bind") continue;
-
-    const source = mount.source;
-    if (!posix.isAbsolute(source)) {
-      throw new Error(`invalid bind mount source ${JSON.stringify(source)}: path must be absolute`);
-    }
-    if (source.includes("\0")) {
-      throw new Error(
-        `invalid bind mount source ${JSON.stringify(source)}: path must not contain NUL`,
-      );
-    }
-    const normalized = posix.normalize(source);
-    if (normalized !== source) {
-      throw new Error(
-        `invalid bind mount source ${JSON.stringify(source)}: path must be normalized (use ${JSON.stringify(normalized)})`,
-      );
-    }
-    sources.add(source);
-  }
-  return [...sources];
 }
 
 function sameFileTargets(

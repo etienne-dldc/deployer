@@ -5,6 +5,7 @@ import { loadConfig } from "./config.ts";
 import { createDockerAuthStore } from "./docker/auth.ts";
 import { createDockerClient } from "./docker/client.ts";
 import { createImageManager } from "./docker/images.ts";
+import { createJobManager } from "./docker/jobs.ts";
 import { createNetworkManager } from "./docker/networks.ts";
 import { createServiceManager } from "./docker/services.ts";
 import { createDeployerEngine } from "./internal/engine.ts";
@@ -14,6 +15,7 @@ import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
 import { DeployRunStore } from "./pipeline/runs.ts";
+import { createScheduleScheduler } from "./schedule/scheduler.ts";
 import { ScheduleStore } from "./schedule/store.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
@@ -31,6 +33,11 @@ const services = createServiceManager(docker, config.rootDir, {
 });
 const networks = createNetworkManager(docker);
 const images = createImageManager(docker, { dockerAuth });
+const jobs = createJobManager(docker, {
+  runnerImage: config.runnerImage,
+  dockerAuth,
+  maxTimeoutMs: config.jobTimeoutMs,
+});
 const secrets = new SecretsStore(join(config.rootDir, "secrets"));
 const obsolete = new ObsoleteStore(config.rootDir);
 const backups = new BackupStore(config.rootDir);
@@ -43,6 +50,7 @@ const { engine } = createDeployerEngine(
   networks,
   images,
   dockerAuth,
+  jobs,
   backups,
   schedule,
   state,
@@ -71,6 +79,11 @@ const { engine: publicGraphEngine } = createPublicGraphEngine(
   backups,
   schedule,
 );
+const scheduler = createScheduleScheduler({
+  schedule,
+  redeploy: () => apply.redeploy(),
+  pollIntervalMs: config.schedulePollIntervalMs,
+});
 
 const internal = await createInternalServer({
   socketPath: config.socketPath,
@@ -108,6 +121,8 @@ server.listen(config.port, config.host, () => {
   console.log(
     `deploy runs at ${runs.directory}${recoveredRuns > 0 ? ` (marked ${String(recoveredRuns)} interrupted runs failed)` : ""}`,
   );
+  console.log(`schedule scheduler polling every ${String(config.schedulePollIntervalMs)}ms`);
+  scheduler.start();
 });
 
 let shuttingDown = false;
@@ -137,6 +152,7 @@ function shutdown(signal: string): void {
 }
 
 async function closeAll(): Promise<void> {
+  await scheduler.stop();
   await Promise.all([closeHttp(), closeInternal()]);
 }
 
