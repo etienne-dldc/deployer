@@ -115,6 +115,7 @@ export const queryKeys = {
   deployRun: (runId: string) => ["deploys", runId] as const,
   backups: ["backups"] as const,
   schedule: ["schedule"] as const,
+  updates: ["updates"] as const,
 };
 
 export const servicesListQueryOptions = queryOptions({
@@ -147,6 +148,11 @@ export const backupsListQueryOptions = queryOptions({
 export const scheduleQueryOptions = queryOptions({
   queryKey: queryKeys.schedule,
   queryFn: ({ signal }) => executeQuery(graph.PublicGraph.schedule.get(), { signal }),
+});
+
+export const updatesStatusQueryOptions = queryOptions({
+  queryKey: queryKeys.updates,
+  queryFn: ({ signal }) => executeQuery(graph.PublicGraph.updates.status(), { signal }),
 });
 
 export const publicGraph = graph.PublicGraph;

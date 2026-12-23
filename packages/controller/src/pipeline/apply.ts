@@ -48,6 +48,8 @@ export interface ApplyService {
   redeploy(request?: RedeployRequest): Promise<ApplyResult>;
   /** Start a redeploy and resolve once its persisted run exists. */
   startRedeploy(request?: RedeployRequest): Promise<RedeployStartResult>;
+  /** True while any apply/redeploy is queued, starting or running. */
+  hasPendingOperations(): boolean;
 }
 
 export interface ApplyServiceOptions {
@@ -65,6 +67,8 @@ export interface ApplyServiceOptions {
   runs?: DeployRunStore;
   /** Shared next-run schedule store; defaults to one rooted at `rootDir`. */
   schedule?: ScheduleStore;
+  /** Optional safety check run before starting an apply/redeploy (for self-update gating). */
+  guard?: () => Promise<void>;
 }
 
 /**
@@ -88,15 +92,24 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
   const obsolete = options.obsolete ?? new ObsoleteStore(options.rootDir);
   const runs = options.runs ?? new DeployRunStore(options.rootDir);
   const schedule = options.schedule ?? new ScheduleStore(options.rootDir);
+  let pendingOperations = 0;
+
+  function enqueue<T>(task: () => Promise<T>): Promise<T> {
+    pendingOperations += 1;
+    return queue.run(task).finally(() => {
+      pendingOperations -= 1;
+    });
+  }
 
   return {
     apply(request) {
-      return queue.run(() => applyOnce(request));
+      return enqueue(() => applyOnce(request));
     },
     redeploy(request = {}) {
-      return queue.run(() => redeployOnce(request));
+      return enqueue(() => redeployOnce(request));
     },
     startRedeploy(request = {}) {
+      pendingOperations += 1;
       return new Promise<RedeployStartResult>((resolve, reject) => {
         let started = false;
         const task = queue.run(() =>
@@ -105,14 +118,21 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
             resolve({ runId });
           }),
         );
-        void task.catch((error: unknown) => {
-          if (started) {
-            console.error("redeploy failed after it started", error);
-          } else {
-            reject(error);
-          }
-        });
+        void task
+          .catch((error: unknown) => {
+            if (started) {
+              console.error("redeploy failed after it started", error);
+            } else {
+              reject(error);
+            }
+          })
+          .finally(() => {
+            pendingOperations -= 1;
+          });
       });
+    },
+    hasPendingOperations() {
+      return pendingOperations > 0;
     },
   };
 
@@ -150,6 +170,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
   }
 
   async function applyOnce(request: ApplyRequest): Promise<ApplyResult> {
+    await options.guard?.();
     // InvalidPackageError propagates to the HTTP layer as a 400.
     const pkg = readDeployPackage(request.tar);
 
@@ -213,6 +234,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     request: RedeployRequest,
     onStarted?: (runId: string) => void,
   ): Promise<ApplyResult> {
+    await options.guard?.();
     const source = await options.repository.headCommit();
     if (source === null) {
       throw new NoDeployHistoryError();

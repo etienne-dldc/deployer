@@ -1,7 +1,15 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
 const fromRoot = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const rootPackage = JSON.parse(readFileSync(fromRoot("./package.json"), "utf8")) as {
+  version?: unknown;
+};
+const deployerVersion =
+  typeof rootPackage.version === "string" && rootPackage.version.trim() !== ""
+    ? rootPackage.version.trim()
+    : "0.0.0-dev";
 const ssh2Stub = fromRoot("./packages/controller/src/docker/ssh2-stub.ts");
 const tsconfig = fromRoot("./tsconfig.json");
 const workspaceAlias = {
@@ -11,6 +19,10 @@ const workspaceAlias = {
 };
 
 export default defineConfig({
+  define: {
+    __DEPLOYER_VERSION__: JSON.stringify(deployerVersion),
+  },
+
   resolve: {
     alias: workspaceAlias,
   },
@@ -78,6 +90,9 @@ export default defineConfig({
       format: ["esm"],
       dts: false,
       sourcemap: true,
+      define: {
+        __DEPLOYER_VERSION__: JSON.stringify(deployerVersion),
+      },
       // The harness builds into dist/harness in parallel (`vp pack`); keep that
       // subdirectory when cleaning the controller output.
       clean: ["dist/**", "!dist/harness", "!dist/harness/**"],

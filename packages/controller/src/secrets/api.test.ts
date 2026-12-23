@@ -35,6 +35,11 @@ async function setup() {
     runTimeoutMs: 600_000,
     schedulePollIntervalMs: 30_000,
     jobTimeoutMs: 600_000,
+    controllerVersion: "0.8.0",
+    controllerContainer: "deployer-controller",
+    updateDisabled: false,
+    updateCheckIntervalMs: 300_000,
+    updateHealthTimeoutMs: 120_000,
   };
   const store = new SecretsStore(secretsDir);
   const baseUrl = await startServer(config, store);

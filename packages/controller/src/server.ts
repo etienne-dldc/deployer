@@ -24,7 +24,9 @@ import {
   removeService,
   ServiceNotFoundError,
   type ServicesApi,
+  type UpdatesApi,
 } from "./public-graph.ts";
+import { UpdateConflictError, UpdateLaunchError, UpdateUnavailableError } from "./update/errors.ts";
 import { ScheduleStore, ScheduleValidationError } from "./schedule/store.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
 import { SecretNotFoundError, SecretValidationError } from "./secrets/errors.ts";
@@ -50,6 +52,7 @@ export function createApp(
   publicGraphEngine?: TEngine,
   backups: BackupStore = new BackupStore(config.rootDir),
   schedule: ScheduleStore = new ScheduleStore(config.rootDir),
+  updates?: UpdatesApi,
 ): Hono {
   const app = new Hono();
 
@@ -86,6 +89,8 @@ export function createApp(
         new DeployRunStore(config.rootDir),
         backups,
         schedule,
+        undefined,
+        updates,
       ).engine;
     }
     return publicEngine;
@@ -310,9 +315,14 @@ export function createApp(
       error instanceof BackupValidationError ||
       error instanceof ScheduleValidationError ||
       error instanceof NoDeployHistoryError ||
-      error instanceof InvalidDeployRunIdError
+      error instanceof InvalidDeployRunIdError ||
+      error instanceof UpdateUnavailableError ||
+      error instanceof UpdateLaunchError
     ) {
       return context.json({ error: error.message }, 400);
+    }
+    if (error instanceof UpdateConflictError) {
+      return context.json({ error: error.message }, 409);
     }
     if (
       error instanceof SecretNotFoundError ||
@@ -339,6 +349,7 @@ export function createServer(
   publicGraphEngine?: TEngine,
   backups: BackupStore = new BackupStore(config.rootDir),
   schedule: ScheduleStore = new ScheduleStore(config.rootDir),
+  updates?: UpdatesApi,
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
@@ -353,6 +364,7 @@ export function createServer(
       publicGraphEngine,
       backups,
       schedule,
+      updates,
     ).fetch,
   }) as Server;
 }
@@ -437,9 +449,14 @@ function mapGraphFailure(error: unknown): GraphFailure {
     error instanceof ScheduleValidationError ||
     error instanceof NoDeployHistoryError ||
     error instanceof InvalidDeployRunIdError ||
+    error instanceof UpdateUnavailableError ||
+    error instanceof UpdateLaunchError ||
     GraphClientErreur.has(error)
   ) {
     return { status: 400, message: errorMessage(error) };
+  }
+  if (error instanceof UpdateConflictError) {
+    return { status: 409, message: errorMessage(error) };
   }
   if (
     error instanceof SecretNotFoundError ||

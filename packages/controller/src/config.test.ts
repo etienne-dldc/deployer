@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config.ts";
+import { currentControllerVersion } from "./version.ts";
 
 describe("loadConfig", () => {
   it("refuses to start without a public token", () => {
@@ -20,6 +21,11 @@ describe("loadConfig", () => {
       runTimeoutMs: 600_000,
       schedulePollIntervalMs: 30_000,
       jobTimeoutMs: 600_000,
+      controllerVersion: currentControllerVersion(),
+      controllerContainer: "deployer-controller",
+      updateDisabled: false,
+      updateCheckIntervalMs: 300_000,
+      updateHealthTimeoutMs: 120_000,
     });
   });
 
@@ -85,5 +91,32 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_SCHEDULE_POLL_INTERVAL_MS: "nope" }),
     ).toThrow("Invalid DEPLOYER_SCHEDULE_POLL_INTERVAL_MS");
+  });
+
+  it("reads controller self-update settings and defaults", () => {
+    const defaults = loadConfig({ DEPLOYER_TOKEN: "secret" });
+    expect(defaults.controllerContainer).toBe("deployer-controller");
+    expect(defaults.updateDisabled).toBe(false);
+    expect(defaults.updateCheckIntervalMs).toBe(300_000);
+    expect(defaults.updateHealthTimeoutMs).toBe(120_000);
+
+    const configured = loadConfig({
+      DEPLOYER_TOKEN: "secret",
+      DEPLOYER_CONTROLLER_CONTAINER: "custom-controller",
+      DEPLOYER_UPDATE_DISABLED: "1",
+      DEPLOYER_UPDATE_CHECK_INTERVAL_MS: "1000",
+      DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS: "5000",
+    });
+    expect(configured.controllerContainer).toBe("custom-controller");
+    expect(configured.updateDisabled).toBe(true);
+    expect(configured.updateCheckIntervalMs).toBe(1000);
+    expect(configured.updateHealthTimeoutMs).toBe(5000);
+
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_UPDATE_DISABLED: "maybe" }),
+    ).toThrow("Invalid DEPLOYER_UPDATE_DISABLED");
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_UPDATE_CHECK_INTERVAL_MS: "0" }),
+    ).toThrow("Invalid DEPLOYER_UPDATE_CHECK_INTERVAL_MS");
   });
 });

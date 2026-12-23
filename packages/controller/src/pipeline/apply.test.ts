@@ -616,6 +616,59 @@ describe("next scheduled run lifecycle", () => {
   });
 });
 
+describe("deploy/update gating", () => {
+  function guardedApply(guard: () => Promise<void>): ApplyService {
+    return createApplyService({
+      docker: {} as Docker,
+      rootDir: directory,
+      repository,
+      tokens,
+      socketPath: join(directory, "run", "deployer.sock"),
+      runnerImage: "deployer-runner-base:dev",
+      obsolete,
+      runs,
+      schedule,
+      guard,
+    });
+  }
+
+  it("tracks queued/running operations and runs the guard before starting", async () => {
+    const guard = vi.fn(async () => undefined);
+    const service = guardedApply(guard);
+    let releaseRun: ((result: RunDeployContainerResult) => void) | undefined;
+    const runGate = new Promise<RunDeployContainerResult>((resolve) => {
+      releaseRun = resolve;
+    });
+    runDeployContainer.mockImplementationOnce(async () => await runGate);
+
+    const pending = service.apply({ tar: makePackage() });
+    await vi.waitFor(() => {
+      expect(runDeployContainer).toHaveBeenCalledTimes(1);
+    });
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(service.hasPendingOperations()).toBe(true);
+    expect(runs.hasActive()).toBe(true);
+
+    releaseRun?.({ exitCode: 0, timedOut: false });
+    const result = await pending;
+    expect(result.status).toBe("success");
+    expect(service.hasPendingOperations()).toBe(false);
+    expect(runs.hasActive()).toBe(false);
+  });
+
+  it("rejects a deploy when the guard blocks it and clears pending state", async () => {
+    const service = guardedApply(async () => {
+      throw new Error("controller update in progress");
+    });
+
+    await expect(service.apply({ tar: makePackage() })).rejects.toThrow(
+      "controller update in progress",
+    );
+    expect(service.hasPendingOperations()).toBe(false);
+    expect(runDeployContainer).not.toHaveBeenCalled();
+  });
+});
+
 function makePackage(): Uint8Array {
   const entries = [
     { name: "package/package.json", content: `${JSON.stringify(packageManifest)}\n` },

@@ -92,6 +92,52 @@ describe("executeQuery / executeMutation", () => {
     expect(clearMock.requests[0]?.init?.method).toBe("POST");
   });
 
+  it("queries controller update status and starts updates through the public graph", async () => {
+    const status = {
+      currentVersion: "0.8.0",
+      latestVersion: "0.9.0",
+      updateAvailable: true,
+      enabled: true,
+      disabledReason: null,
+      state: "idle",
+      fromVersion: null,
+      toVersion: null,
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      rolledBack: null,
+      checkedAt: "2026-02-01T00:00:00.000Z",
+      checkError: null,
+    } as const;
+    const statusMock = mockFetch(() => jsonResponse(status));
+
+    await expect(executeQuery(graph.PublicGraph.updates.status())).resolves.toEqual(status);
+    const statusRequest = statusMock.requests[0]!;
+    expect(statusRequest.url.pathname).toBe("/api/graph/PublicGraph.updates.status");
+    expect(statusRequest.url.search).toBe("?()");
+    expect(statusRequest.init?.method).toBe("GET");
+
+    const updating = {
+      ...status,
+      state: "updating",
+      fromVersion: "0.8.0",
+      toVersion: "0.9.0",
+      startedAt: "2026-02-01T00:01:00.000Z",
+    } as const;
+    const startMock = mockFetch(() => jsonResponse(updating));
+    await expect(executeMutation(graph.PublicGraph.updates.start())).resolves.toEqual(updating);
+    const startRequest = startMock.requests[0]!;
+    expect(startRequest.url.pathname).toBe("/api/graph/PublicGraph.updates.start");
+    expect(startRequest.init?.method).toBe("POST");
+    expect(JSON.parse(startRequest.init?.body as string)).toEqual([]);
+
+    mockFetch(() => jsonResponse({ error: "deploy run is active" }, 409));
+    await expect(executeMutation(graph.PublicGraph.updates.start())).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+    });
+  });
+
   it("sends deploy list and deploy log query paths with JsonURL args", async () => {
     const summaries = [
       {

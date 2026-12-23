@@ -8,6 +8,7 @@ import type {
   PublicSecretValueInput,
   PublicServiceRemoveResult,
   PublicServiceSummary,
+  PublicUpdateStatus,
 } from "@dldc/deployer-api";
 import {
   createBuiltins,
@@ -26,6 +27,8 @@ import { SecretValidationError } from "./secrets/errors.ts";
 import type { SecretsStore } from "./secrets/store.ts";
 import { compareText } from "./secrets/view.ts";
 import type { ObsoleteStore } from "./service/obsolete.ts";
+import { UpdateUnavailableError } from "./update/errors.ts";
+import { currentControllerVersion } from "./version.ts";
 
 /** The subset of ServiceManager the public services API needs. */
 export interface ServicesApi {
@@ -39,6 +42,31 @@ export type PublicRedeployHandler = () => Promise<PublicDeployResult>;
 
 /** Starts a redeploy and returns its run id once the run record exists. */
 export type PublicRedeployStartHandler = () => Promise<PublicDeployStartResult>;
+
+/** Controller self-update API behind the `updates` namespace. */
+export interface UpdatesApi {
+  status(): Promise<PublicUpdateStatus>;
+  start(): Promise<PublicUpdateStatus>;
+}
+
+function unavailableUpdateStatus(): PublicUpdateStatus {
+  return {
+    currentVersion: currentControllerVersion(),
+    latestVersion: null,
+    updateAvailable: false,
+    enabled: false,
+    disabledReason: "Controller self-update is not configured on this server.",
+    state: "idle",
+    fromVersion: null,
+    toVersion: null,
+    startedAt: null,
+    finishedAt: null,
+    error: null,
+    rolledBack: null,
+    checkedAt: null,
+    checkError: null,
+  };
+}
 
 /** Raised when a public API operation targets a service Docker does not know. */
 export class ServiceNotFoundError extends Error {
@@ -80,6 +108,7 @@ export function createPublicGraphEngine(
   backups: BackupStore,
   schedule: ScheduleStore,
   startRedeploy?: PublicRedeployStartHandler,
+  updates?: UpdatesApi,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
     builtins: createBuiltins({ ...webBuiltins }),
@@ -140,6 +169,17 @@ export function createPublicGraphEngine(
     mutationResolver(graph.PublicGraph.schedule.clear, async (): Promise<PublicScheduleState> => ({
       nextRun: await schedule.clear(),
     })),
+    queryResolver(graph.PublicGraph.updates.status, async () =>
+      updates === undefined ? unavailableUpdateStatus() : await updates.status(),
+    ),
+    mutationResolver(graph.PublicGraph.updates.start, async () => {
+      if (updates === undefined) {
+        throw new UpdateUnavailableError(
+          "Controller self-update is not configured on this server.",
+        );
+      }
+      return await updates.start();
+    }),
   ];
   const engine = createEngine({
     graph,

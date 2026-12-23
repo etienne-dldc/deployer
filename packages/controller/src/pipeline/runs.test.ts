@@ -36,6 +36,25 @@ async function writeRawRun(
 }
 
 describe("DeployRunStore", () => {
+  it("reports active runs only while a run in this process is still running", async () => {
+    const runId = randomUUID();
+    const otherDirectory = await mkdtemp(join(tmpdir(), "deployer-runs-other-"));
+    try {
+      const other = new DeployRunStore(otherDirectory);
+      expect(runs.hasActive()).toBe(false);
+
+      const writer = await runs.start({ runId, kind: "apply" });
+      expect(runs.hasActive()).toBe(true);
+      expect(new DeployRunStore(directory).hasActive()).toBe(true);
+      expect(other.hasActive()).toBe(false);
+
+      await writer.finish({ status: "success" });
+      expect(runs.hasActive()).toBe(false);
+    } finally {
+      await rm(otherDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("persists a running run, appends logs incrementally and flushes before finishing", async () => {
     const runId = randomUUID();
     const writer = await runs.start({ runId, kind: "apply" });

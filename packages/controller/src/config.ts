@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { DEFAULT_SCHEDULER_POLL_INTERVAL_MS } from "./schedule/scheduler.ts";
+import { currentControllerVersion } from "./version.ts";
 
 export interface Config {
   port: number;
@@ -32,6 +33,16 @@ export interface Config {
   schedulePollIntervalMs: number;
   /** Controller-wide wall-clock cap for one `ctx.job.run` container. */
   jobTimeoutMs: number;
+  /** Version bundled into this controller build (from root package.json). */
+  controllerVersion: string;
+  /** Managed controller container name inspected/replaced by self-update. */
+  controllerContainer: string;
+  /** Explicitly disable controller self-update and registry checks. */
+  updateDisabled: boolean;
+  /** Cache lifetime for registry release checks. */
+  updateCheckIntervalMs: number;
+  /** How long the update helper waits for the replacement to become healthy. */
+  updateHealthTimeoutMs: number;
 }
 
 const DEFAULT_PORT = 8787;
@@ -42,6 +53,9 @@ const DEFAULT_DOCKER_CONFIG = "/root/.docker/config.json";
 const DEFAULT_RUNNER_IMAGE = "deployer-runner-base:dev";
 const DEFAULT_RUN_TIMEOUT_MS = 600_000;
 const DEFAULT_JOB_TIMEOUT_MS = 600_000;
+const DEFAULT_CONTROLLER_CONTAINER = "deployer-controller";
+const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 300_000;
+const DEFAULT_UPDATE_HEALTH_TIMEOUT_MS = 120_000;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const publicToken = env.DEPLOYER_TOKEN;
@@ -75,7 +89,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       DEFAULT_JOB_TIMEOUT_MS,
       "DEPLOYER_JOB_TIMEOUT_MS",
     ),
+    controllerVersion: currentControllerVersion(),
+    controllerContainer: env.DEPLOYER_CONTROLLER_CONTAINER?.trim() || DEFAULT_CONTROLLER_CONTAINER,
+    updateDisabled: parseBoolean(env.DEPLOYER_UPDATE_DISABLED, false, "DEPLOYER_UPDATE_DISABLED"),
+    updateCheckIntervalMs: parsePositive(
+      env.DEPLOYER_UPDATE_CHECK_INTERVAL_MS,
+      DEFAULT_UPDATE_CHECK_INTERVAL_MS,
+      "DEPLOYER_UPDATE_CHECK_INTERVAL_MS",
+    ),
+    updateHealthTimeoutMs: parsePositive(
+      env.DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS,
+      DEFAULT_UPDATE_HEALTH_TIMEOUT_MS,
+      "DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS",
+    ),
   };
+}
+
+function parseBoolean(raw: string | undefined, fallback: boolean, name: string): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = raw.trim().toLowerCase();
+  if (value === "1" || value === "true" || value === "yes" || value === "on") return true;
+  if (value === "0" || value === "false" || value === "no" || value === "off") return false;
+  throw new Error(`Invalid ${name}=${JSON.stringify(raw)}`);
 }
 
 function parsePositive(raw: string | undefined, fallback: number, name: string): number {

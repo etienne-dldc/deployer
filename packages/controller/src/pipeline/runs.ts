@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { ScheduledRun } from "@dldc/deployer-api";
 import { parseScheduledRun } from "../schedule/store.ts";
 
@@ -217,6 +217,15 @@ export class DeployRunStore {
     };
 
     return { append, flush, setCommit, finish };
+  }
+
+  /** True while an apply/redeploy run in this process is still running. */
+  hasActive(): boolean {
+    const prefix = `${this.directory}${sep}`;
+    for (const active of ACTIVE_RUNS) {
+      if (active.startsWith(prefix)) return true;
+    }
+    return false;
   }
 
   /** Return run summaries newest first, repairing stale running records. */

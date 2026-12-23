@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PublicDeployResult } from "@dldc/deployer-api";
+import type { PublicDeployResult, PublicUpdateStatus } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
 import type { Config } from "./config.ts";
 import { BackupStore } from "./backup/store.ts";
@@ -15,11 +15,13 @@ import {
   createPublicGraphEngine,
   type PublicRedeployHandler,
   type ServicesApi,
+  type UpdatesApi,
 } from "./public-graph.ts";
 import type { ApplyHandler } from "./server.ts";
 import { createServer } from "./server.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
+import { UpdateConflictError, UpdateLaunchError, UpdateUnavailableError } from "./update/errors.ts";
 
 const success: ApplyHandler = async () => ({
   runId: "run-1",
@@ -51,6 +53,11 @@ function configFor(directory: string): Config {
     runTimeoutMs: 600_000,
     schedulePollIntervalMs: 30_000,
     jobTimeoutMs: 600_000,
+    controllerVersion: "0.8.0",
+    controllerContainer: "deployer-controller",
+    updateDisabled: false,
+    updateCheckIntervalMs: 300_000,
+    updateHealthTimeoutMs: 120_000,
   };
 }
 
@@ -81,6 +88,7 @@ async function startGraphServer(
     declarations?: SecretDeclarations;
     redeploy?: PublicRedeployHandler;
     startRedeploy?: () => Promise<{ runId: string }>;
+    updates?: UpdatesApi;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
@@ -113,6 +121,7 @@ async function startGraphServer(
     backups,
     schedule,
     options.startRedeploy,
+    options.updates,
   );
   const server = createServer(
     config,
@@ -124,6 +133,7 @@ async function startGraphServer(
     engine,
     backups,
     schedule,
+    options.updates,
   );
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
@@ -725,6 +735,104 @@ describe("/api/graph/* web transport", () => {
     expect(cleared.body).toEqual({ nextRun: null });
     const after = await graphQuery(baseUrl, ["PublicGraph", "schedule", "get"]);
     expect(after.body).toEqual({ nextRun: null });
+  });
+
+  it("serves update status and starts updates without auth", async () => {
+    const idleStatus: PublicUpdateStatus = {
+      currentVersion: "0.8.0",
+      latestVersion: "0.9.0",
+      updateAvailable: true,
+      enabled: true,
+      disabledReason: null,
+      state: "idle",
+      fromVersion: null,
+      toVersion: null,
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      rolledBack: null,
+      checkedAt: "2026-02-01T00:00:00.000Z",
+      checkError: null,
+    };
+    const updatingStatus: PublicUpdateStatus = {
+      ...idleStatus,
+      state: "updating",
+      fromVersion: "0.8.0",
+      toVersion: "0.9.0",
+      startedAt: "2026-02-01T00:01:00.000Z",
+    };
+    const status = vi.fn(async () => idleStatus);
+    const start = vi.fn(async () => updatingStatus);
+    const { baseUrl } = await startGraphServer({ updates: { status, start } });
+
+    const queried = await graphQuery(baseUrl, ["PublicGraph", "updates", "status"]);
+    expect(queried.status).toBe(200);
+    expect(queried.headers.get("cache-control")).toBe("no-store");
+    expect(queried.body).toEqual(idleStatus);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+
+    const started = await graphMutation(baseUrl, ["PublicGraph", "updates", "start"]);
+    expect(started.status).toBe(200);
+    expect(started.headers.get("cache-control")).toBe("no-store");
+    expect(started.body).toEqual(updatingStatus);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports updates unavailable when the server has no update service", async () => {
+    const { baseUrl } = await startGraphServer();
+
+    const status = await graphQuery(baseUrl, ["PublicGraph", "updates", "status"]);
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({
+      enabled: false,
+      latestVersion: null,
+      updateAvailable: false,
+      state: "idle",
+      disabledReason: expect.stringContaining("not configured"),
+    });
+
+    const start = await graphMutation(baseUrl, ["PublicGraph", "updates", "start"]);
+    expect(start.status).toBe(400);
+    expect(start.body).toMatchObject({ error: expect.stringContaining("not configured") });
+  });
+
+  it("maps update conflicts to 409 and unavailable/launch failures to 400", async () => {
+    const updates: UpdatesApi = {
+      status: async () => {
+        throw new Error("unused");
+      },
+      start: async () => {
+        throw new UpdateConflictError("deploy run is active");
+      },
+    };
+    const conflictServer = await startGraphServer({ updates });
+    const conflict = await graphMutation(conflictServer.baseUrl, [
+      "PublicGraph",
+      "updates",
+      "start",
+    ]);
+    expect(conflict.status).toBe(409);
+    expect(conflict.body).toEqual({ error: "deploy run is active" });
+
+    for (const error of [
+      new UpdateUnavailableError("updates disabled"),
+      new UpdateLaunchError("helper failed to start"),
+    ]) {
+      const server = await startGraphServer({
+        updates: {
+          status: async () => {
+            throw new Error("unused");
+          },
+          start: async () => {
+            throw error;
+          },
+        },
+      });
+      const response = await graphMutation(server.baseUrl, ["PublicGraph", "updates", "start"]);
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: error.message });
+    }
   });
 
   it("maps validation and not-found errors to 400/404 JSON errors", async () => {

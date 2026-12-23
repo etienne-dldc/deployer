@@ -13,6 +13,7 @@ import {
   servicesListQueryOptions,
 } from "../api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { UpdateControllerCard } from "../components/UpdateControllerCard.tsx";
 import { pluralize, summarizeSecrets } from "../format.ts";
 import { styles } from "../ui.ts";
 
@@ -89,6 +90,8 @@ export function OverviewPage() {
           <Button label="Redeploy last package" variant="primary" onClick={openRedeploy} />
         </div>
       </div>
+
+      <UpdateControllerCard />
 
       <div {...stylex.props(styles.cardGrid)}>
         <Card>

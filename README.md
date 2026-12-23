@@ -100,7 +100,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets`, `/api/backups` and `/api/schedule` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
-| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata), `schedule.json` (next scheduled run) and `state.json` (generic package state) |
+| `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata), `schedule.json` (next scheduled run), `state.json` (generic package state) and `update.json` (persisted controller self-update state) |
 | `DEPLOYER_SOCKET_PATH` | `<data dir>/run/deployer.sock` | Internal socket reached by runs |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker API socket |
 | `DEPLOYER_DOCKER_CONFIG` | `/root/.docker/config.json` | Docker CLI config JSON whose `auths` registry credentials are forwarded to image pulls and Swarm service create/update (runtime `ctx.registry.login` credentials overlay it); a missing or invalid file means no file auth |
@@ -108,6 +108,10 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_RUN_TIMEOUT_MS` | `600000` | Wall-clock cap for one deploy run (10 minutes) |
 | `DEPLOYER_JOB_TIMEOUT_MS` | `600000` | Controller-wide cap for one `ctx.job.run` container (10 minutes) |
 | `DEPLOYER_SCHEDULE_POLL_INTERVAL_MS` | `30000` | Polling cadence for due `ctx.schedule.setNextRun` declarations |
+| `DEPLOYER_CONTROLLER_CONTAINER` | `deployer-controller` | Managed controller container inspected/replaced by self-update; must carry the `com.deployer.managed=true` label and host the running controller |
+| `DEPLOYER_UPDATE_DISABLED` | `false` | Disable controller self-update and registry release checks (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) |
+| `DEPLOYER_UPDATE_CHECK_INTERVAL_MS` | `300000` | Cache lifetime for successful GitHub Container Registry release-tag checks (5 minutes) |
+| `DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS` | `120000` | How long the detached update helper waits for a replacement controller to become Docker-healthy before rolling back (2 minutes) |
 
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
 controller and in run containers: the controller hands Swarm bind mounts of
@@ -129,6 +133,18 @@ run's detail page where its status and logs stream live. If the redeploy
 cannot start (for example no deploy history), the dialog stays open and shows
 the error; services, secrets, and deploy history are refreshed after the
 action.
+
+The Overview page also has a **Controller version** card backed by
+`PublicGraph.updates.status/start`. It shows the running controller version,
+the latest published release when newer, or a clear disabled/unavailable reason
+outside the managed container. When a newer release exists, **Update to
+<version>** opens a confirmation dialog explaining the brief controller
+restart/API outage, blocked deploys and automatic rollback; confirming starts
+the detached helper and shows progress while polling. The card tolerates the
+temporary connection drop while the controller restarts, reconnects and
+refreshes the reported version, and shows the persisted success, failure or
+rollback outcome with a manual **Refresh** action. See
+[Controller self-update](#controller-self-update).
 
 The **Deploys** page lists persisted apply and redeploy runs newest first with
 status, kind, short commit, start/finish times, and any declared next run.
@@ -237,9 +253,10 @@ The response is the raw JSON result (`secrets.backup` returns the canonical
 pretty-printed backup text as a JSON string). Validation/client errors and
 malformed args/JSON (including a redeploy with no deploy history, an invalid
 run id, invalid backup metadata or an invalid schedule) are
-`400 {"error":"…"}`, unknown services/secrets/runs/backup state are
-`404 {"error":"…"}`, and unexpected failures are
-`500 {"error":"internal server error"}`. Responses keep
+`400 {"error":"…"}`, update conflicts (active deploy, update already running
+or already up to date) are `409 {"error":"…"}`, unknown
+services/secrets/runs/backup state are `404 {"error":"…"}`, and unexpected
+failures are `500 {"error":"internal server error"}`. Responses keep
 `cache-control: no-store`.
 
 | Path | Behavior |
@@ -261,6 +278,8 @@ run id, invalid backup metadata or an invalid schedule) are
 | `backups.recordBackup(service, snapshot)` / `recordRestore` | Record completed user-owned backup/restore metadata, same as the REST `PUT` routes. |
 | `schedule.get()` | The persisted `{ nextRun }` (or `{ nextRun: null }`); the controller scheduler triggers due runs automatically. |
 | `schedule.clear()` | Clear the persisted next scheduled run and return `{ nextRun: null }`. |
+| `updates.status()` | Current controller version, cached highest published release of the trusted controller repository, whether an update is available, availability/disabled reason, last registry check error, and persisted `idle`/`updating`/`succeeded`/`failed` state with versions, timestamps, error and `rolledBack`. |
+| `updates.start()` | Validate the latest exact release tag again, refuse with `409` while a deploy/redeploy is active or an update is already running, persist `updating` and launch the detached helper on the current controller image. Returns the `updating` status; accepts no image reference. |
 
 **Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
 controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
@@ -270,8 +289,9 @@ internet: it can trigger a redeploy of the last stored package (which may roll
 or update live services), delete services, read persisted deploy logs (which
 may contain deployment output or sensitive information and are stored under
 `DEPLOYER_DATA_DIR/runs`), view/change secrets, `secrets.backup` returns
-plaintext secret values, and it can record backup metadata or clear the next
-scheduled run. The mutation-only `POST`/`405` transport rules
+plaintext secret values, it can record backup metadata, clear the next
+scheduled run, and start a validated controller self-update that replaces the
+managed controller container. The mutation-only `POST`/`405` transport rules
 prevent GET requests from changing state, but they are not authentication. The
 existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
 and are unchanged. Keep the controller on loopback/host-only access and let the
@@ -585,6 +605,109 @@ Both require `authorization: Bearer $DEPLOYER_TOKEN`. The `PublicGraph`
 equivalents are `schedule.get` and `schedule.clear`. The **Deploys** page in the
 web app shows the current next run (with a confirm-guarded **Clear scheduled
 run** action) and each run's declared `nextRun`.
+
+### Controller self-update
+
+The controller can detect and install newer published releases of itself from
+the fixed trusted repository `ghcr.io/etienne-dldc/deployer`. The running
+version is injected at build time from the workspace root `package.json` (the
+published `0.x.y` release tag), not from the stale private package version.
+
+**Release detection and safety.** `updates.status()` asks GitHub Container
+Registry for the repository's tags (token endpoint plus paginated
+`/v2/etienne-dldc/deployer/tags/list`), using credentials from
+`DEPLOYER_DOCKER_CONFIG`/`/root/.docker/config.json` as Basic auth when present.
+Only exact `major.minor.patch` release tags are considered; branch tags
+(`main`), `latest`, moving `major.minor` tags and pre-release tags are ignored.
+The highest numeric semver tag wins (`0.10.0` beats `0.9.9`). Successful checks
+are cached for `DEPLOYER_UPDATE_CHECK_INTERVAL_MS` (default 5 minutes), recent
+failures are cached briefly, concurrent checks are deduplicated, and a failed
+refresh returns the last successful version with a clear `checkError` instead
+of breaking the status query. The client never supplies an image reference:
+`updates.start()` forces a fresh check, refuses unless the result is a newer
+validated semver, and constructs the target image itself as
+`ghcr.io/etienne-dldc/deployer:<version>`.
+
+**Requirements and limitations.**
+
+- Self-update is only available when the controller runs as the managed Docker
+  container (`deployer-controller` by default, overridable with
+  `DEPLOYER_CONTROLLER_CONTAINER`) carrying the `com.deployer.managed=true`
+  label (set by `scripts/bootstrap-server.sh`), and the process hostname
+  matches that container. Local dev, tests, a missing Docker socket, a missing
+  container, or `DEPLOYER_UPDATE_DISABLED=true` reports `enabled: false` with a
+  clear `disabledReason`; status and start do not fail unexpectedly.
+- Bootstrap already mounts `/var/run/docker.sock`, `/root/.docker` (read-only)
+  and the same host data directory path into the controller. The helper needs
+  those paths and the Docker socket; `DEPLOYER_DATA_DIR` must remain a host path
+  mounted at the same location so `update.json` is shared with the controller.
+- The controller host must be able to reach `ghcr.io` for the token/tag API and
+  the Docker daemon must be able to pull `ghcr.io/etienne-dldc/deployer:<tag>`.
+  Public releases work anonymously; for private/rate-limited access run
+  `docker login ghcr.io` on the host (or provide credentials via
+  `DEPLOYER_DOCKER_CONFIG`). The helper pulls the validated target image with
+  that Docker auth before touching the running controller.
+- **First rollout is manual:** the helper runs `node dist/main.mjs
+  update-worker` from the *current* controller image. A controller image built
+  before this feature does not have that command, so the first install of a
+  self-update-capable controller must still use `bootstrap-server.sh` (or an
+  equivalent manual container replacement). Later updates use the feature.
+- Self-update only replaces the `deployer-controller` container. It does not
+  update the runner image, web image or deployed Swarm services, and only one
+  controller should own a given `DEPLOYER_DATA_DIR`.
+
+**State and gating.** State is persisted atomically in
+`$DEPLOYER_DATA_DIR/update.json` (version 1) with status
+`idle`/`updating`/`succeeded`/`failed`, `updateId`, `fromVersion`,
+`toVersion`, `startedAt`, `finishedAt`, `error` and `rolledBack`. Starting an
+update refuses with `409` while a deploy/redeploy is active or queued
+(`DeployRunStore.hasActive` plus the apply service's pending-operation count)
+or while an update is already `updating`; an in-memory reservation prevents a
+deploy from slipping in during validation/launch. While an update is in
+progress, `/api/apply`, `/api/redeploy`, `redeploy.start`, scheduled redeploys
+and the other redeploy entry points fail fast with
+`409 {"error":"cannot deploy while a controller update is in progress;…"}`.
+The controller writes `updating` before launching the helper. On startup, if
+the persisted state is still `updating` and no helper container labelled
+`com.deployer.update.id=<updateId>` remains, the controller reconciles it:
+`succeeded` when the running version is at least `toVersion`, otherwise
+`failed` with `rolledBack` when the previous version is running again. Terminal
+writes from the helper are guarded by `updateId`, so a stale helper cannot
+overwrite a newer attempt.
+
+**Detached helper and replacement sequence.** `updates.start()` launches a
+single helper container using the current controller image, with
+`Entrypoint: ["node"]`, `Cmd: ["dist/main.mjs", "update-worker"]`,
+`NetworkMode: "none"`, `AutoRemove: true`, labels
+`com.deployer.update=true` / `com.deployer.update.id=<updateId>`, minimal update
+env vars, and the old controller's mounts plus ensured Docker-socket, data-dir
+and read-only Docker-config mounts. The helper:
+
+1. pulls the target image with Docker auth (before stopping anything, so the
+   start request usually returns first; the UI handles a dropped connection);
+2. inspects the old container and builds the replacement config before
+   touching it (rejecting unsupported `container:` network modes);
+3. stops the old container (30 s timeout), renames it aside, disconnects its
+   user-defined networks, creates the new container with the old `config`
+   (user, env, command, entrypoint, working dir, labels, exposed ports,
+   volumes, healthcheck, stop signal/timeout), old `hostConfig` (mounts/binds,
+   port bindings, restart policy, resources, network mode) and the validated
+   target image, attaches primary and extra networks preserving aliases, and
+   starts it;
+4. waits for Docker's healthcheck to report `healthy` up to
+   `DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS` (if the image has no healthcheck it waits
+   for two successful running inspections);
+5. on success, removes the old container (best-effort; a cleanup failure does
+   not undo a healthy replacement), writes `succeeded`, and removes the helper.
+
+On any failure after touching the old container (create, network connect,
+start, unhealthy/exited, timeout), the helper removes the new container,
+renames the old container back to its original name, starts it if needed,
+reconnects missing networks with original aliases, writes `failed` with
+`rolledBack: true` when rollback succeeded (or an error noting rollback
+failure), and removes the helper. A pull failure or pre-flight validation error
+happens before the old container is touched and records `rolledBack: false`.
+The helper's explicit best-effort self-removal complements `AutoRemove`.
 
 ### Generic package state
 
@@ -991,7 +1114,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.8.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.9.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1090,7 +1213,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.8.0 && git push origin v0.8.0
+git tag v0.9.0 && git push origin v0.9.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1098,8 +1221,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.8.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.8.0 --help
+npm view @dldc/deployer-cli@0.9.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.9.0 --help
 npm audit signatures
 ```
 
@@ -1117,7 +1240,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.8.0` for both packages with provenance.
+`0.9.0` for both packages with provenance.
 
 ## Design
 

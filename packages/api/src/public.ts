@@ -144,6 +144,34 @@ export interface PublicSecretsRestoreResult {
   view: PublicSecretsView;
 }
 
+export type PublicUpdateState = "idle" | "updating" | "succeeded" | "failed";
+
+export interface PublicUpdateStatus {
+  /** Version bundled into the running controller build. */
+  currentVersion: string;
+  /** Highest published semantic version release, or null when unknown. */
+  latestVersion: string | null;
+  /** True when a newer published release of the trusted repository is available. */
+  updateAvailable: boolean;
+  /** False outside the managed controller container or when disabled by env. */
+  enabled: boolean;
+  /** Clear reason self-update is disabled/unavailable; null when enabled. */
+  disabledReason: string | null;
+  /** Persisted outcome of the current/last update attempt. */
+  state: PublicUpdateState;
+  fromVersion: string | null;
+  toVersion: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  error: string | null;
+  /** True when a failed update restored the previous controller container. */
+  rolledBack: boolean | null;
+  /** Time of the last successful registry check, if any. */
+  checkedAt: string | null;
+  /** Why the latest release check failed, if it did. */
+  checkError: string | null;
+}
+
 export interface PublicGraph {
   services: {
     /** Live Swarm services sorted by name, with their persisted `toDelete` mark. */
@@ -208,5 +236,11 @@ export interface PublicGraph {
     get: () => QueryResult<PublicScheduleState>;
     /** Clear the persisted next scheduled run. */
     clear: () => MutationResult<PublicScheduleState>;
+  };
+  updates: {
+    /** Current controller version, cached registry release check and persisted update state. */
+    status: () => QueryResult<PublicUpdateStatus>;
+    /** Start a validated self-update to the latest published release of the trusted controller repository. */
+    start: () => MutationResult<PublicUpdateStatus>;
   };
 }
