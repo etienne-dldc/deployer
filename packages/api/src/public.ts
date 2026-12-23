@@ -33,6 +33,10 @@ export interface PublicDeployResult {
   logs: string;
 }
 
+export interface PublicDeployStartResult {
+  runId: string;
+}
+
 export type PublicDeployRunKind = "apply" | "redeploy";
 
 export type PublicDeployRunStatus = "running" | "success" | "failed";
@@ -156,6 +160,8 @@ export interface PublicGraph {
   redeploy: {
     /** Re-apply the last stored package, same as `POST /api/redeploy`. */
     last: () => MutationResult<PublicDeployResult>;
+    /** Start re-applying the last stored package and return its running run id. */
+    start: () => MutationResult<PublicDeployStartResult>;
   };
   secrets: {
     /** Declarations and statuses; secret values are never returned. */

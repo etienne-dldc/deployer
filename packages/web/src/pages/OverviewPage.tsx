@@ -3,7 +3,7 @@ import * as stylex from "@stylexjs/stylex";
 import { Banner, Button, Card, Heading, Text } from "@astryxdesign/core";
 import type { PublicServiceSummary } from "@dldc/deployer-api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   describeError,
   executeMutation,
@@ -13,15 +13,14 @@ import {
   servicesListQueryOptions,
 } from "../api.ts";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
-import { LiveFeedback } from "../components/Feedback.tsx";
-import { describeRedeployResult, pluralize, summarizeSecrets } from "../format.ts";
+import { pluralize, summarizeSecrets } from "../format.ts";
 import { styles } from "../ui.ts";
 
 const linkClass = stylex.props(styles.link).className;
 
 export function OverviewPage() {
   const queryClient = useQueryClient();
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const navigate = useNavigate();
   const [isRedeployOpen, setIsRedeployOpen] = useState(false);
   const [redeployError, setRedeployError] = useState<string | null>(null);
 
@@ -37,18 +36,12 @@ export function OverviewPage() {
   }
 
   const redeployMutation = useMutation({
-    mutationFn: async () => {
-      const result = await executeMutation(publicGraph.redeploy.last());
-      if (result.status === "failed") {
-        throw new Error(describeRedeployResult(result));
-      }
-      return result;
-    },
-    onSuccess: async (result) => {
-      await refreshAfterRedeploy();
+    mutationFn: () => executeMutation(publicGraph.redeploy.start()),
+    onSuccess: (result) => {
       setIsRedeployOpen(false);
       setRedeployError(null);
-      setFeedback(describeRedeployResult(result));
+      void refreshAfterRedeploy();
+      void navigate({ to: "/deploys/$runId", params: { runId: result.runId } });
     },
     onError: async (error) => {
       await refreshAfterRedeploy();
@@ -68,13 +61,11 @@ export function OverviewPage() {
   }
 
   function openRedeploy() {
-    setFeedback(null);
     setRedeployError(null);
     setIsRedeployOpen(true);
   }
 
   async function confirmRedeploy() {
-    setFeedback(null);
     setRedeployError(null);
     try {
       await redeployMutation.mutateAsync();
@@ -98,8 +89,6 @@ export function OverviewPage() {
           <Button label="Redeploy last package" variant="primary" onClick={openRedeploy} />
         </div>
       </div>
-
-      <LiveFeedback message={feedback} />
 
       <div {...stylex.props(styles.cardGrid)}>
         <Card>
@@ -256,7 +245,8 @@ export function OverviewPage() {
           description={
             <span>
               Re-apply the last stored package? This runs the same redeploy as the CLI and may roll
-              or update live Swarm services. It can take up to the controller run timeout.
+              or update live Swarm services. You will be taken to the new run to follow its logs
+              live.
             </span>
           }
           confirmLabel="Redeploy last package"

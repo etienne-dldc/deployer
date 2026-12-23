@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type {
   PublicDeployResult,
+  PublicDeployStartResult,
   PublicGraph,
   PublicScheduleState,
   PublicSecretValueInput,
@@ -35,6 +36,9 @@ export interface ServicesApi {
 
 /** The existing redeploy handler, shared with `POST /api/redeploy`. */
 export type PublicRedeployHandler = () => Promise<PublicDeployResult>;
+
+/** Starts a redeploy and returns its run id once the run record exists. */
+export type PublicRedeployStartHandler = () => Promise<PublicDeployStartResult>;
 
 /** Raised when a public API operation targets a service Docker does not know. */
 export class ServiceNotFoundError extends Error {
@@ -75,6 +79,7 @@ export function createPublicGraphEngine(
   runs: DeployRunStore,
   backups: BackupStore,
   schedule: ScheduleStore,
+  startRedeploy?: PublicRedeployStartHandler,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
     builtins: createBuiltins({ ...webBuiltins }),
@@ -87,6 +92,13 @@ export function createPublicGraphEngine(
     queryResolver(graph.PublicGraph.deploys.list, () => runs.list()),
     queryResolver(graph.PublicGraph.deploys.get, (_context, [runId]) => runs.get(runId)),
     mutationResolver(graph.PublicGraph.redeploy.last, () => redeploy()),
+    mutationResolver(graph.PublicGraph.redeploy.start, async () => {
+      if (startRedeploy !== undefined) {
+        return await startRedeploy();
+      }
+      const result = await redeploy();
+      return { runId: result.runId };
+    }),
     queryResolver(graph.PublicGraph.secrets.view, () => secrets.view()),
     mutationResolver(graph.PublicGraph.secrets.setValue, (_context, [group, name, value]) =>
       secrets.setValue(group, name, value),

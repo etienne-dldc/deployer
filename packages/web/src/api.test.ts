@@ -152,6 +152,18 @@ describe("executeQuery / executeMutation", () => {
     expect(JSON.parse(request.init?.body as string)).toEqual([]);
   });
 
+  it("POSTs redeploy starts and returns the running run id", async () => {
+    const { requests } = mockFetch(() => jsonResponse({ runId: "run-start" }));
+
+    await expect(executeMutation(graph.PublicGraph.redeploy.start())).resolves.toEqual({
+      runId: "run-start",
+    });
+    const request = requests[0]!;
+    expect(request.url.pathname).toBe("/api/graph/PublicGraph.redeploy.start");
+    expect(request.init?.method).toBe("POST");
+    expect(JSON.parse(request.init?.body as string)).toEqual([]);
+  });
+
   it("POSTs mutation arguments as the raw args array", async () => {
     const { requests } = mockFetch(() => jsonResponse({ name: "old-site", deleted: true }));
 

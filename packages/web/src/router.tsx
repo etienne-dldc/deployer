@@ -24,6 +24,17 @@ const deploysRoute = createRoute({
   component: DeploysPage,
 });
 
+const deployDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/deploys/$runId",
+  component: DeployDetailPage,
+});
+
+function DeployDetailPage() {
+  const { runId } = deployDetailRoute.useParams();
+  return <DeploysPage runId={runId} />;
+}
+
 const servicesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/services",
@@ -45,6 +56,7 @@ const backupsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   overviewRoute,
   deploysRoute,
+  deployDetailRoute,
   servicesRoute,
   secretsRoute,
   backupsRoute,

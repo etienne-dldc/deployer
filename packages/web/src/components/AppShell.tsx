@@ -26,7 +26,7 @@ export function AppShell() {
                 </Link>
               </li>
               <li>
-                <Link to="/deploys" className={navLinkClass} activeOptions={{ exact: true }}>
+                <Link to="/deploys" className={navLinkClass} activeOptions={{ exact: false }}>
                   Deploys
                 </Link>
               </li>

@@ -80,6 +80,7 @@ async function startGraphServer(
     provider?: ServicesApi;
     declarations?: SecretDeclarations;
     redeploy?: PublicRedeployHandler;
+    startRedeploy?: () => Promise<{ runId: string }>;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
@@ -111,6 +112,7 @@ async function startGraphServer(
     runs,
     backups,
     schedule,
+    options.startRedeploy,
   );
   const server = createServer(
     config,
@@ -352,6 +354,17 @@ describe("/api/graph/* web transport", () => {
       error: "MutationResult endpoints only accept POST requests",
     });
     expect(redeploy).not.toHaveBeenCalled();
+  });
+
+  it("starts a redeploy without waiting for the run result", async () => {
+    const startRedeploy = vi.fn(async () => ({ runId: "run-start" }));
+    const { baseUrl } = await startGraphServer({ startRedeploy });
+
+    const response = await graphMutation(baseUrl, ["PublicGraph", "redeploy", "start"]);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.body).toEqual({ runId: "run-start" });
+    expect(startRedeploy).toHaveBeenCalledTimes(1);
   });
 
   it("returns failed redeploy results with their existing status and logs", async () => {

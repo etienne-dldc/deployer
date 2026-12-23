@@ -78,6 +78,7 @@ const { engine: publicGraphEngine } = createPublicGraphEngine(
   runs,
   backups,
   schedule,
+  () => apply.startRedeploy(),
 );
 const scheduler = createScheduleScheduler({
   schedule,

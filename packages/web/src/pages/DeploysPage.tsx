@@ -11,6 +11,7 @@ import {
   Text,
 } from "@astryxdesign/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   deployRunQueryOptions,
   deploysListQueryOptions,
@@ -34,9 +35,9 @@ import { styles } from "../ui.ts";
 
 const POLL_INTERVAL_MS = 2_000;
 
-export function DeploysPage() {
+export function DeploysPage({ runId: routeRunId }: { runId?: string } = {}) {
   const queryClient = useQueryClient();
-  const [selectedRunIdState, setSelectedRunIdState] = useState<string | null>(null);
+  const navigate = useNavigate();
   const [isClearScheduleOpen, setIsClearScheduleOpen] = useState(false);
   const [clearScheduleError, setClearScheduleError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -63,9 +64,7 @@ export function DeploysPage() {
   const runs = deploysQuery.data ?? [];
   const hasRunning = runs.some((run) => run.status === "running");
   const selectedRunId =
-    selectedRunIdState !== null && runs.some((run) => run.runId === selectedRunIdState)
-      ? selectedRunIdState
-      : (runs.find((run) => run.status === "running")?.runId ?? runs[0]?.runId ?? null);
+    routeRunId ?? runs.find((run) => run.status === "running")?.runId ?? runs[0]?.runId ?? null;
   const selectedSummary = runs.find((run) => run.runId === selectedRunId) ?? null;
 
   const detailQuery = useQuery({
@@ -257,7 +256,12 @@ export function DeploysPage() {
                           variant={isSelected ? "primary" : "secondary"}
                           size="sm"
                           aria-pressed={isSelected}
-                          onClick={() => setSelectedRunIdState(run.runId)}
+                          onClick={() =>
+                            void navigate({
+                              to: "/deploys/$runId",
+                              params: { runId: run.runId },
+                            })
+                          }
                         />
                       </td>
                     </tr>

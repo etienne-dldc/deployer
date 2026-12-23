@@ -39,9 +39,15 @@ export class NoDeployHistoryError extends Error {
   }
 }
 
+export interface RedeployStartResult {
+  runId: string;
+}
+
 export interface ApplyService {
   apply(request: ApplyRequest): Promise<ApplyResult>;
   redeploy(request?: RedeployRequest): Promise<ApplyResult>;
+  /** Start a redeploy and resolve once its persisted run exists. */
+  startRedeploy(request?: RedeployRequest): Promise<RedeployStartResult>;
 }
 
 export interface ApplyServiceOptions {
@@ -89,6 +95,24 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     },
     redeploy(request = {}) {
       return queue.run(() => redeployOnce(request));
+    },
+    startRedeploy(request = {}) {
+      return new Promise<RedeployStartResult>((resolve, reject) => {
+        let started = false;
+        const task = queue.run(() =>
+          redeployOnce(request, (runId) => {
+            started = true;
+            resolve({ runId });
+          }),
+        );
+        void task.catch((error: unknown) => {
+          if (started) {
+            console.error("redeploy failed after it started", error);
+          } else {
+            reject(error);
+          }
+        });
+      });
     },
   };
 
@@ -185,7 +209,10 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
     }
   }
 
-  async function redeployOnce(request: RedeployRequest): Promise<ApplyResult> {
+  async function redeployOnce(
+    request: RedeployRequest,
+    onStarted?: (runId: string) => void,
+  ): Promise<ApplyResult> {
     const source = await options.repository.headCommit();
     if (source === null) {
       throw new NoDeployHistoryError();
@@ -193,6 +220,7 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
 
     const runId = randomUUID();
     const { logs, append, log, writer } = await beginRun("redeploy", runId);
+    onStarted?.(runId);
     const workDir = join(workRoot, runId);
     const packageDir = join(workDir, "deploy");
     let commit: string | null = null;

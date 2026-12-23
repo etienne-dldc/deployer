@@ -22,6 +22,7 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.deploys.list).toBeDefined();
     expect(graph.PublicGraph.deploys.get).toBeDefined();
     expect(graph.PublicGraph.redeploy.last).toBeDefined();
+    expect(graph.PublicGraph.redeploy.start).toBeDefined();
     expect(graph.PublicGraph.secrets.view).toBeDefined();
     expect(graph.PublicGraph.secrets.setValue).toBeDefined();
     expect(graph.PublicGraph.secrets.deleteValue).toBeDefined();
@@ -44,6 +45,7 @@ describe("PublicGraph", () => {
     expect(kindOf(["deploys", "list"])).toBe("query");
     expect(kindOf(["deploys", "get"])).toBe("query");
     expect(kindOf(["redeploy", "last"])).toBe("mutation");
+    expect(kindOf(["redeploy", "start"])).toBe("mutation");
     expect(kindOf(["secrets", "view"])).toBe("query");
     expect(kindOf(["secrets", "setValue"])).toBe("mutation");
     expect(kindOf(["secrets", "deleteValue"])).toBe("mutation");
@@ -74,7 +76,7 @@ describe("PublicGraph", () => {
     const redeploy = api.entries[0]?.children.find((child) => child.name === "redeploy");
     expect(redeploy?.kind).toBe("namespace");
     if (redeploy?.kind === "namespace") {
-      expect(redeploy.children.map((child) => child.name)).toEqual(["last"]);
+      expect(redeploy.children.map((child) => child.name)).toEqual(["last", "start"]);
     }
     const secrets = api.entries[0]?.children.find((child) => child.name === "secrets");
     expect(secrets?.kind).toBe("namespace");

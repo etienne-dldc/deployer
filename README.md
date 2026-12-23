@@ -124,10 +124,11 @@ same-origin `/api/graph` base URL by default. Query endpoints are sent as GET
 with JsonURL-encoded args (falling back to POST when the URL is long); mutation
 endpoints are POST-only with a JSON args array. The browser client carries no
 bearer token and does not store secrets or tokens in local storage or cookies. The Overview page has a **Redeploy last package**
-button that confirms first, shows a pending state while the controller re-runs
-the last stored package, reports the run id/commit/status, and refreshes the
-services, secrets, and deploy history views when it finishes; a `status:
-"failed"` result is shown as an error.
+button that confirms first, starts the redeploy, then redirects to the new
+run's detail page where its status and logs stream live. If the redeploy
+cannot start (for example no deploy history), the dialog stays open and shows
+the error; services, secrets, and deploy history are refreshed after the
+action.
 
 The **Deploys** page lists persisted apply and redeploy runs newest first with
 status, kind, short commit, start/finish times, and any declared next run.
@@ -248,6 +249,7 @@ run id, invalid backup metadata or an invalid schedule) are
 | `deploys.list()` | Persisted `{ runId, kind, status, commit, startedAt, finishedAt, nextRun }[]` summaries, newest first. Active runs report `status: "running"`, `finishedAt: null` and `nextRun: null`; `nextRun` is the schedule declared by that run and committed when it completed, or `null`. |
 | `deploys.get(runId)` | One run's summary plus its complete `logs` text. Unknown run ids return `404`; malformed run ids return `400`. |
 | `redeploy.last()` | Re-apply the last stored package through the same serialized apply queue as `POST /api/redeploy`; returns the existing `{ runId, commit, status, logs }` result. A failed run is still a completed result with `status: "failed"`; no deploy history is `400 {"error":"no deploy history to redeploy"}`. |
+| `redeploy.start()` | Start re-applying the last stored package and return `{ runId }` as soon as the persisted `running` run exists, so the UI can follow its logs live. No deploy history is `400 {"error":"no deploy history to redeploy"}`. |
 | `secrets.view` | Same view as `GET /api/secrets`; secret values are hidden. |
 | `secrets.setValue(group, name, value)` / `deleteValue` / `generateValue` | Same behavior as the matching REST secret routes. |
 | `secrets.deleteUndeclaredValue(group, name)` | Permanently delete one stored value that is not declared, same as `DELETE /api/secrets/undeclared/:group/:name`. |
@@ -989,7 +991,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.7.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.8.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1088,7 +1090,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.7.0 && git push origin v0.7.0
+git tag v0.8.0 && git push origin v0.8.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1096,8 +1098,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.7.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.7.0 --help
+npm view @dldc/deployer-cli@0.8.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.8.0 --help
 npm audit signatures
 ```
 
@@ -1115,7 +1117,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.7.0` for both packages with provenance.
+`0.8.0` for both packages with provenance.
 
 ## Design
 

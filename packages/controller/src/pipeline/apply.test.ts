@@ -277,6 +277,52 @@ describe("redeploy", () => {
     await expect(runs.list()).resolves.toEqual([]);
   });
 
+  it("starts a redeploy and resolves with its running run id before it finishes", async () => {
+    await seedHistory();
+    let releaseContainer: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseContainer = resolve;
+    });
+    let markContainerStarted: (() => void) | undefined;
+    const containerStarted = new Promise<void>((resolve) => {
+      markContainerStarted = resolve;
+    });
+    runDeployContainer.mockImplementation(async (_docker, options) => {
+      options.onOutput?.("working\n");
+      markContainerStarted?.();
+      await gate;
+      return { exitCode: 0, timedOut: false };
+    });
+
+    const started = await apply.startRedeploy({ message: "async refresh" });
+    await expect(runs.get(started.runId)).resolves.toMatchObject({
+      runId: started.runId,
+      kind: "redeploy",
+      status: "running",
+      commit: null,
+      finishedAt: null,
+    });
+
+    await containerStarted;
+    releaseContainer?.();
+    await vi.waitFor(async () => {
+      const finished = await runs.get(started.runId);
+      expect(finished.status).toBe("success");
+    });
+    const finished = await runs.get(started.runId);
+    expect(finished.logs).toContain("working");
+    expect(finished.logs).toContain("redeploy succeeded");
+    expect(tokens.size).toBe(0);
+  });
+
+  it("rejects starting a redeploy with no history without creating a run", async () => {
+    const failure = apply.startRedeploy();
+    await expect(failure).rejects.toBeInstanceOf(NoDeployHistoryError);
+    await expect(repository.headCommit()).resolves.toBeNull();
+    expect(runDeployContainer).not.toHaveBeenCalled();
+    await expect(runs.list()).resolves.toEqual([]);
+  });
+
   it("serializes apply and redeploy on the same queue", async () => {
     const order: string[] = [];
     let releaseFirst: (() => void) | undefined;
