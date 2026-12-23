@@ -10,5 +10,5 @@ allowBuilds:
   ssh2: false
 
 minimumReleaseAgeExclude:
-  - "@astryxdesign/core@0.7.31"
-  - "@astryxdesign/theme-neutral@0.7.31"
+  - "@astryxdesign/core@0.7.32"
+  - "@astryxdesign/theme-neutral@0.7.32"

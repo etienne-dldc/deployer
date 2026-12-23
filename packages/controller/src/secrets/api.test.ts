@@ -71,13 +71,12 @@ afterEach(async () => {
 
 const authHeaders = { authorization: "Bearer test-token", "content-type": "application/json" };
 
-async function seed(baseUrl: string, store: SecretsStore, declarations: SecretDeclarations) {
+async function seed(store: SecretsStore, declarations: SecretDeclarations) {
   try {
     await store.ensure(declarations);
   } catch {
     // Some tests intentionally seed declarations with missing required values.
   }
-  void baseUrl;
 }
 
 describe("/api/secrets", () => {
@@ -119,7 +118,7 @@ describe("/api/secrets", () => {
       legacy: { OLD: { secret: false, required: false } },
     });
     await store.setValue("legacy", "OLD", "kept");
-    await seed(baseUrl, store, {
+    await seed(store, {
       caddy: {
         OVH_ENDPOINT: {
           description: "OVH API endpoint (ovh-eu, ovh-ca)",
@@ -178,7 +177,7 @@ describe("/api/secrets", () => {
 
   it("sets, reads, deletes and validates single values", async () => {
     const { baseUrl, store } = await setup();
-    await seed(baseUrl, store, {
+    await seed(store, {
       caddy: {
         ENDPOINT: { description: "Endpoint", secret: false, defaultValue: "ovh-eu" },
         KEY: { description: "Secret key", required: false },
