@@ -1225,7 +1225,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.11.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.12.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1324,7 +1324,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.11.0 && git push origin v0.11.0
+git tag v0.12.0 && git push origin v0.12.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1332,8 +1332,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.11.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.11.0 --help
+npm view @dldc/deployer-cli@0.12.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.12.0 --help
 npm audit signatures
 ```
 
@@ -1351,7 +1351,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.11.0` for both packages with provenance.
+`0.12.0` for both packages with provenance.
 
 ## Design
 

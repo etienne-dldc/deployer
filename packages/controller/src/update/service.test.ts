@@ -344,7 +344,7 @@ describe("starting self-update", () => {
     });
   });
 
-  it("persists updating and launches a detached helper using the current image", async () => {
+  it("persists updating and launches a detached bootstrap helper using the current image", async () => {
     const { service, store, calls, latestRelease, directory, dockerConfigDir, config } =
       await setup();
 
@@ -378,7 +378,7 @@ describe("starting self-update", () => {
       name: "deployer-update-update-id-1234",
       Image: "ghcr.io/etienne-dldc/deployer:0.8.0",
       Entrypoint: ["node"],
-      Cmd: ["dist/main.mjs", "update-worker"],
+      Cmd: ["dist/main.mjs", "update-bootstrap"],
       Labels: {
         "com.deployer.update": "true",
         "com.deployer.update.id": "update-id-1234",
@@ -422,7 +422,7 @@ describe("starting self-update", () => {
       error: expect.stringContaining("cannot start helper"),
       rolledBack: false,
     });
-    expect(calls.removed).toContain("deployer-update-update-id-1234");
+    expect(calls.removed).toEqual(["helper-id"]);
   });
 
   it("blocks concurrent starts and exposes an in-progress reservation to deploy guards", async () => {

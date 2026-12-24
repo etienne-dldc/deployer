@@ -24,6 +24,7 @@ import { StateStore } from "./state/store.ts";
 import { createStorageService } from "./storage/service.ts";
 import { createPublicGraphEngine } from "./public-graph.ts";
 import { createServer } from "./server.ts";
+import { runUpdateBootstrap } from "./update/bootstrap.ts";
 import { UpdateConflictError } from "./update/errors.ts";
 import { createUpdateService } from "./update/service.ts";
 import { runUpdateWorker } from "./update/worker.ts";
@@ -34,6 +35,14 @@ if (process.argv[2] === "update-worker") {
     if (!result.ok) process.exitCode = 1;
   } catch (error) {
     console.error("controller update helper failed", error);
+    process.exitCode = 1;
+  }
+} else if (process.argv[2] === "update-bootstrap") {
+  try {
+    const result = await runUpdateBootstrap();
+    if (!result.ok) process.exitCode = 1;
+  } catch (error) {
+    console.error("controller update bootstrap failed", error);
     process.exitCode = 1;
   }
 } else {

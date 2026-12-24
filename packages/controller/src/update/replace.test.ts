@@ -534,20 +534,31 @@ describe("replaceControllerContainer", () => {
     });
   });
 
-  it("keeps the replacement when only old-container cleanup fails", async () => {
+  it("keeps the replacement but surfaces old-container cleanup failure", async () => {
     const fake = createFakeDocker({ removeOldError: dockerError(500, "cleanup failed") });
 
-    await expect(
-      replaceControllerContainer({
-        docker: fake.docker,
-        containerName: "deployer-controller",
-        targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
-        healthTimeoutMs: 100,
-        healthPollMs: 10,
-        now: () => 0,
-        sleep: async () => undefined,
-      }),
-    ).resolves.toBeUndefined();
+    const result = await replaceControllerContainer({
+      docker: fake.docker,
+      containerName: "deployer-controller",
+      targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
+      healthTimeoutMs: 100,
+      healthPollMs: 10,
+      now: () => 0,
+      sleep: async () => undefined,
+    });
+    expect(result).toMatchObject({
+      containerId: NEW_ID,
+      containerName: "deployer-controller",
+      targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
+      previousContainerId: OLD_ID,
+      previousContainerName: "deployer-controller-previous",
+      previousCleanup: {
+        removed: false,
+        alreadyAbsent: false,
+        ignoredConflict: false,
+        error: expect.stringContaining("cleanup failed"),
+      },
+    });
     expect(fake.log).toContain("old.remove");
     expect(fake.log).not.toContain("new.remove");
     expect(fake.log).not.toContain("old.start");
@@ -558,5 +569,72 @@ describe("replaceControllerContainer", () => {
       removed: false,
     });
     expect(fake.containers.find((container) => container.id === OLD_ID)?.removed).toBe(false);
+  });
+
+  it("defers old-container cleanup and can roll back the verified replacement by IDs", async () => {
+    const fake = createFakeDocker();
+    const result = await replaceControllerContainer({
+      docker: fake.docker,
+      containerName: "deployer-controller",
+      targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
+      previousContainerName: "deployer-controller-previous",
+      healthTimeoutMs: 100,
+      healthPollMs: 10,
+      now: () => 0,
+      sleep: async () => undefined,
+      deferPreviousCleanup: true,
+    });
+
+    expect(result).toMatchObject({
+      containerId: NEW_ID,
+      containerName: "deployer-controller",
+      targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
+      previousContainerId: OLD_ID,
+      previousContainerName: "deployer-controller-previous",
+      previousCleanup: null,
+    });
+    expect(fake.containers.find((container) => container.id === OLD_ID)).toMatchObject({
+      name: "deployer-controller-previous",
+      running: false,
+      removed: false,
+    });
+    expect(fake.log).not.toContain("old.remove");
+
+    await result.rollback();
+    expect(fake.log).toContain("new.remove");
+    expect(fake.log).toContain("old.rename:deployer-controller");
+    expect(fake.log).toContain("old.start");
+    expect(fake.containers.find((container) => container.id === OLD_ID)).toMatchObject({
+      name: "deployer-controller",
+      running: true,
+      removed: false,
+    });
+    expect(fake.containers.find((container) => container.id === NEW_ID)?.removed).toBe(true);
+    expect(fake.removedRefs).toContain(NEW_ID);
+    expect(fake.log).not.toContain("old.remove");
+
+    const cleanup = await result.cleanupPrevious();
+    expect(cleanup).toMatchObject({ removed: true, error: null });
+    expect(fake.containers.find((container) => container.id === OLD_ID)?.removed).toBe(true);
+  });
+
+  it("treats a duplicate deferred cleanup as already absent", async () => {
+    const fake = createFakeDocker();
+    const result = await replaceControllerContainer({
+      docker: fake.docker,
+      containerName: "deployer-controller",
+      targetImage: "ghcr.io/etienne-dldc/deployer:0.9.0",
+      healthTimeoutMs: 100,
+      healthPollMs: 10,
+      now: () => 0,
+      sleep: async () => undefined,
+      deferPreviousCleanup: true,
+    });
+
+    const first = await result.cleanupPrevious();
+    const second = await result.cleanupPrevious();
+    expect(first).toMatchObject({ removed: true, alreadyAbsent: false, error: null });
+    expect(second).toMatchObject({ removed: false, alreadyAbsent: true, error: null });
+    expect(fake.removedRefs).toEqual([OLD_ID]);
   });
 });

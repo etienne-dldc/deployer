@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
-import { dirname } from "node:path";
 import type Docker from "dockerode";
 import type { PublicUpdateStatus } from "@dldc/deployer-api";
 import type { DockerAuthStore } from "../docker/auth.ts";
@@ -10,7 +8,9 @@ import {
   UPDATE_ID_LABEL,
   UPDATE_LABEL,
 } from "../docker/container-labels.ts";
+import { removeContainerIfPresent } from "./cleanup.ts";
 import { UpdateConflictError, UpdateLaunchError, UpdateUnavailableError } from "./errors.ts";
+import { buildHelperHostConfig } from "./helper-host-config.ts";
 import { createReleaseChecker, type ReleaseChecker, type ReleaseCheckOutcome } from "./registry.ts";
 import { UpdateStore, type UpdateRecord } from "./store.ts";
 import { isAtLeastRelease, isNewerRelease, TRUSTED_CONTROLLER_REPOSITORY } from "./version.ts";
@@ -64,9 +64,10 @@ type Availability =
  * Status reads combine the build version, cached registry release lookup and
  * persisted update record. Starting an update validates the target against the
  * fixed trusted repository, refuses while a deploy run or another update is
- * active, persists the `updating` state and launches a detached helper
- * container using the current controller image with the `update-worker`
- * command.
+ * active, persists the `updating` state and launches a detached first-stage
+ * bootstrap helper using the current controller image. That bootstrap helper
+ * pulls the target image and launches the target image's own `update-worker`,
+ * so the replacement logic always comes from the version being installed.
  */
 export function createUpdateService(options: UpdateServiceOptions): UpdateService {
   const { docker, config } = options;
@@ -377,7 +378,7 @@ async function launchHelper(input: LaunchHelperInput): Promise<void> {
       name: helperName,
       Image: managed.image,
       Entrypoint: ["node"],
-      Cmd: ["dist/main.mjs", "update-worker"],
+      Cmd: ["dist/main.mjs", "update-bootstrap"],
       Env: env,
       Labels: {
         [UPDATE_LABEL]: "true",
@@ -389,63 +390,14 @@ async function launchHelper(input: LaunchHelperInput): Promise<void> {
     await helper.start();
   } catch (error) {
     if (helper !== undefined) {
-      await helper.remove({ force: true }).catch(() => undefined);
+      const ref = typeof helper.id === "string" && helper.id !== "" ? helper.id : helperName;
+      const cleanup = await removeContainerIfPresent(docker, ref, { ignoreConflict: true });
+      if (cleanup.error !== null) {
+        console.error(`could not remove update bootstrap helper ${helperName}`, cleanup.error);
+      }
     }
     throw error;
   }
-}
-
-function buildHelperHostConfig(
-  oldHostConfig: Docker.HostConfig,
-  config: UpdateServiceConfig,
-): Docker.HostConfig {
-  const binds = Array.isArray(oldHostConfig.Binds)
-    ? oldHostConfig.Binds.filter((entry): entry is string => typeof entry === "string")
-    : [];
-  const mounts = Array.isArray(oldHostConfig.Mounts)
-    ? oldHostConfig.Mounts.map((mount) => ({ ...mount }))
-    : [];
-
-  const hasTarget = (target: string): boolean =>
-    binds.some((bind) => bindTarget(bind) === target) ||
-    mounts.some((mount) => mount.Target === target);
-
-  const addBind = (source: string, target: string, mode: string): void => {
-    if (hasTarget(target)) return;
-    binds.push(`${source}:${target}:${mode}`);
-  };
-
-  addBind(config.dockerSocket, config.dockerSocket, "rw");
-  addBind(config.rootDir, config.rootDir, "rw");
-
-  if (!hasTarget(config.dockerConfigPath)) {
-    const configDir = dirname(config.dockerConfigPath);
-    if (configDir !== "/" && configDir !== "." && !hasTarget(configDir) && existsSync(configDir)) {
-      addBind(configDir, configDir, "ro");
-    }
-  }
-
-  // Avoid duplicating a mount target already covered by a bind.
-  const bindTargets = new Set(
-    binds.map(bindTarget).filter((target): target is string => target !== null),
-  );
-  const filteredMounts = mounts.filter(
-    (mount) => !bindTargets.has(typeof mount.Target === "string" ? mount.Target : ""),
-  );
-
-  return {
-    Binds: binds,
-    ...(filteredMounts.length > 0 ? { Mounts: filteredMounts } : {}),
-    NetworkMode: "none",
-    AutoRemove: true,
-    RestartPolicy: { Name: "no" },
-  };
-}
-
-function bindTarget(bind: string): string | null {
-  const parts = bind.split(":");
-  if (parts.length >= 2 && parts[1] !== undefined && parts[1] !== "") return parts[1];
-  return null;
 }
 
 function isNotFound(error: unknown): boolean {

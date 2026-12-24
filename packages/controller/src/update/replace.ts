@@ -1,4 +1,5 @@
 import type Docker from "dockerode";
+import { removeContainerIfPresent as removeDockerContainerIfPresent } from "./cleanup.ts";
 
 const DEFAULT_HEALTH_TIMEOUT_MS = 120_000;
 const DEFAULT_HEALTH_POLL_MS = 1_000;
@@ -14,6 +15,29 @@ export class ControllerReplacementError extends Error {
   }
 }
 
+export interface PreviousContainerCleanupResult {
+  removed: boolean;
+  alreadyAbsent: boolean;
+  ignoredConflict: boolean;
+  error: string | null;
+}
+
+export interface ReplaceControllerResult {
+  /** Immutable ID of the newly created controller container. */
+  containerId: string;
+  containerName: string;
+  targetImage: string;
+  /** Immutable ID of the previous controller container. */
+  previousContainerId: string;
+  previousContainerName: string;
+  /** Set when cleanup ran before this result was returned. */
+  previousCleanup: PreviousContainerCleanupResult | null;
+  /** Remove the previous controller container by its immutable ID. */
+  cleanupPrevious(): Promise<PreviousContainerCleanupResult>;
+  /** Remove the new container and restore/start the previous one by IDs. */
+  rollback(): Promise<void>;
+}
+
 export interface ReplaceControllerOptions {
   docker: Docker;
   /** Container name to replace (usually `deployer-controller`). */
@@ -26,6 +50,13 @@ export interface ReplaceControllerOptions {
   healthPollMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * Keep the previous controller container aside instead of removing it after
+   * the new container becomes healthy. Call `cleanupPrevious()` after the
+   * caller has independently verified the replacement, or `rollback()` to
+   * restore the previous controller safely.
+   */
+  deferPreviousCleanup?: boolean;
 }
 
 interface NetworkEndpoint {
@@ -52,7 +83,9 @@ interface OldContainerSnapshot {
  * removes the new container, restores the old name, starts the old container
  * and restores its network attachments before throwing a marked error.
  */
-export async function replaceControllerContainer(options: ReplaceControllerOptions): Promise<void> {
+export async function replaceControllerContainer(
+  options: ReplaceControllerOptions,
+): Promise<ReplaceControllerResult> {
   const { docker, containerName, targetImage } = options;
   const healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
   const healthPollMs = options.healthPollMs ?? DEFAULT_HEALTH_POLL_MS;
@@ -76,8 +109,58 @@ export async function replaceControllerContainer(options: ReplaceControllerOptio
 
   let stoppedOld = false;
   let renamedOld = false;
+  let newContainerId: string | undefined;
   let newContainer: Docker.Container | undefined;
+  let rolledBack = false;
   const disconnectedNetworks: NetworkEndpoint[] = [];
+
+  async function cleanupPrevious(): Promise<PreviousContainerCleanupResult> {
+    return await removeDockerContainerIfPresent(docker, oldInfo.Id);
+  }
+
+  async function rollback(): Promise<void> {
+    if (rolledBack) return;
+    if (newContainerId !== undefined) {
+      const removal = await removeDockerContainerIfPresent(docker, newContainerId);
+      if (removal.error !== null) {
+        throw new Error(
+          `could not remove replacement controller container ${newContainerId}: ${removal.error}`,
+        );
+      }
+    }
+    if (renamedOld) {
+      await oldContainer.rename({ name: containerName });
+    }
+    if (stoppedOld) {
+      const current = await oldContainer.inspect().catch(() => null);
+      if (current === null || current.State?.Running !== true) {
+        await oldContainer.start().catch((startError: unknown) => {
+          if (!isStatus(startError, 304)) throw startError;
+        });
+      }
+    }
+    const stillDisconnected = disconnectedNetworks.length > 0 ? snapshot.networks : [];
+    await connectMissingNetworks(docker, snapshot.id, oldContainer, stillDisconnected);
+    rolledBack = true;
+  }
+
+  function buildResult(
+    previousCleanup: PreviousContainerCleanupResult | null,
+  ): ReplaceControllerResult {
+    if (newContainerId === undefined) {
+      throw new Error("replacement controller container ID is missing");
+    }
+    return {
+      containerId: newContainerId,
+      containerName,
+      targetImage,
+      previousContainerId: oldInfo.Id,
+      previousContainerName: previousName,
+      previousCleanup,
+      cleanupPrevious,
+      rollback,
+    };
+  }
 
   try {
     if (oldInfo.State?.Running === true) {
@@ -92,8 +175,11 @@ export async function replaceControllerContainer(options: ReplaceControllerOptio
 
     await disconnectCustomNetworks(docker, snapshot.id, snapshot.networks, disconnectedNetworks);
 
-    newContainer = await docker.createContainer(createOptions);
-    await connectExtraNetworks(docker, newContainer.id, snapshot.networks, snapshot.id);
+    const created = await docker.createContainer(createOptions);
+    newContainerId = createdContainerId(created);
+    // Use the immutable container ID for every operation on the replacement.
+    newContainer = docker.getContainer(newContainerId);
+    await connectExtraNetworks(docker, newContainerId, snapshot.networks, snapshot.id);
 
     await newContainer.start();
     await waitForHealthy(newContainer, {
@@ -103,36 +189,31 @@ export async function replaceControllerContainer(options: ReplaceControllerOptio
       now,
     });
 
+    if (options.deferPreviousCleanup === true) {
+      return buildResult(null);
+    }
+
     // The replacement is healthy: old container cleanup is best effort. A
-    // cleanup error should not undo a successful update.
-    await oldContainer.remove({ force: true }).catch((error: unknown) => {
-      console.error(`could not remove previous controller container ${previousName}`, error);
-    });
+    // cleanup error should not undo a successful update, but it is returned
+    // (and logged) instead of being silently masked.
+    const cleanup = await cleanupPrevious();
+    if (cleanup.error !== null) {
+      console.error(
+        `could not remove previous controller container ${previousName} (${oldInfo.Id})`,
+        cleanup.error,
+      );
+    }
+    return buildResult(cleanup);
   } catch (error) {
     const originalMessage = errorMessage(error);
-    const touchedOld = stoppedOld || renamedOld || newContainer !== undefined;
+    const touchedOld = stoppedOld || renamedOld || newContainerId !== undefined;
     if (!touchedOld) {
       throw new ControllerReplacementError(originalMessage, false);
     }
 
     let rollbackError: string | null = null;
     try {
-      if (newContainer !== undefined) {
-        await removeContainerIfPresent(newContainer);
-      }
-      if (renamedOld) {
-        await oldContainer.rename({ name: containerName });
-      }
-      if (stoppedOld) {
-        const current = await oldContainer.inspect().catch(() => null);
-        if (current === null || current.State?.Running !== true) {
-          await oldContainer.start().catch((startError: unknown) => {
-            if (!isStatus(startError, 304)) throw startError;
-          });
-        }
-      }
-      const stillDisconnected = disconnectedNetworks.length > 0 ? snapshot.networks : [];
-      await connectMissingNetworks(docker, snapshot.id, oldContainer, stillDisconnected);
+      await rollback();
     } catch (rollbackCaught: unknown) {
       rollbackError = errorMessage(rollbackCaught);
     }
@@ -148,6 +229,14 @@ export async function replaceControllerContainer(options: ReplaceControllerOptio
       true,
     );
   }
+}
+
+function createdContainerId(container: Docker.Container): string {
+  const id = typeof container.id === "string" ? container.id.trim() : "";
+  if (id === "") {
+    throw new Error("Docker did not return an ID for the replacement controller container");
+  }
+  return id;
 }
 
 function snapshotOldContainer(
@@ -381,15 +470,6 @@ async function connectMissingNetworks(
       Container: containerId,
       EndpointConfig: endpointConfigForOld(network),
     });
-  }
-}
-
-async function removeContainerIfPresent(container: Docker.Container): Promise<void> {
-  try {
-    await container.remove({ force: true });
-  } catch (error) {
-    if (isStatus(error, 404)) return;
-    throw error;
   }
 }
 
