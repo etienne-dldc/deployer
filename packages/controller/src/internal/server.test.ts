@@ -11,6 +11,10 @@ import type {
   ServiceConfig,
   ServiceState,
   ServiceVersion,
+  StoragePruneOptions,
+  StoragePruneResult,
+  StorageUsage,
+  StorageUsageRequest,
 } from "@dldc/deployer-sdk";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { BackupStore } from "../backup/store.ts";
@@ -23,6 +27,7 @@ import { ScheduleStore } from "../schedule/store.ts";
 import { SecretsStore } from "../secrets/store.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { StateStore } from "../state/store.ts";
+import type { StorageApi } from "../storage/service.ts";
 import { createDeployerEngine } from "./engine.ts";
 import { createInternalServer } from "./server.ts";
 import { RunTokenStore } from "./tokens.ts";
@@ -80,6 +85,17 @@ class FakeImages implements ImageManager {
     this.refs.push(ref);
     return "nginx@sha256:abc";
   }
+
+  async pruneUnused() {
+    return {
+      scanned: 0,
+      removed: 0,
+      protected: 0,
+      skippedRecent: 0,
+      failed: 0,
+      errors: [],
+    };
+  }
 }
 
 class FakeJobs implements JobManager {
@@ -90,6 +106,35 @@ class FakeJobs implements JobManager {
     this.calls.push({ options, runId: context.runId });
     context.log("info", "from job");
     return this.result;
+  }
+}
+
+class FakeStorage implements StorageApi {
+  readonly usageCalls: (StorageUsageRequest | undefined)[] = [];
+  readonly pruneCalls: StoragePruneOptions[] = [];
+  usageResult: StorageUsage = {
+    disk: { totalBytes: 1000, usedBytes: 400, freeBytes: 600 },
+    paths: [],
+    volumes: [],
+  };
+  pruneResult: StoragePruneResult = {
+    path: "/src/data/app",
+    dryRun: true,
+    removedCount: 0,
+    keptCount: 0,
+    reclaimedBytes: 0,
+    removed: [],
+    truncated: false,
+  };
+
+  async usage(request?: StorageUsageRequest): Promise<StorageUsage> {
+    this.usageCalls.push(request);
+    return this.usageResult;
+  }
+
+  async prunePaths(options: StoragePruneOptions): Promise<StoragePruneResult> {
+    this.pruneCalls.push(options);
+    return { ...this.pruneResult, path: options.path, dryRun: options.dryRun === true };
   }
 }
 
@@ -114,6 +159,7 @@ describe("internal socket", () => {
   let networks: FakeNetworks;
   let images: FakeImages;
   let jobs: FakeJobs;
+  let storage: FakeStorage;
   let dockerAuth: DockerAuthStore;
   let token: string;
   let options: { socket: string; token: string };
@@ -131,6 +177,7 @@ describe("internal socket", () => {
     networks = new FakeNetworks();
     images = new FakeImages();
     jobs = new FakeJobs();
+    storage = new FakeStorage();
     dockerAuth = createDockerAuthStore(join(directory, "docker-config.json"));
     tokens = new RunTokenStore();
     token = tokens.mint({ id: "run-1", commit: "c0ffee", log: vi.fn() });
@@ -147,6 +194,7 @@ describe("internal socket", () => {
       backups,
       schedule,
       state,
+      storage,
     );
     server = await createInternalServer({ socketPath, tokens, engine });
   });
@@ -485,6 +533,53 @@ describe("internal socket", () => {
     expect(log).toHaveBeenCalledWith("info", "from job");
   });
 
+  it("measures storage and prunes paths through the graph", async () => {
+    const request = { paths: ["/src/data/app"], volumes: ["pgdata"] };
+    await expect(executeQuery(q.Graph.storage.usage(request), options)).resolves.toEqual(
+      storage.usageResult,
+    );
+    expect(storage.usageCalls).toEqual([request]);
+
+    const pruneOptions = { path: "/src/data/app", keepNewest: 2, dryRun: true };
+    await expect(executeQuery(q.Graph.storage.prunePaths(pruneOptions), options)).resolves.toEqual({
+      path: "/src/data/app",
+      dryRun: true,
+      removedCount: 0,
+      keptCount: 0,
+      reclaimedBytes: 0,
+      removed: [],
+      truncated: false,
+    });
+    expect(storage.pruneCalls).toEqual([pruneOptions]);
+  });
+
+  it("reports a clear error when storage is not configured", async () => {
+    const otherSocket = join(directory, "no-storage.sock");
+    const otherServer = await createInternalServer({
+      socketPath: otherSocket,
+      tokens,
+      engine: createDeployerEngine(
+        services,
+        secrets,
+        obsolete,
+        networks,
+        images,
+        dockerAuth,
+        jobs,
+        backups,
+        schedule,
+        state,
+      ).engine,
+    });
+    try {
+      await expect(
+        executeQuery(q.Graph.storage.usage({}), { socket: otherSocket, token }),
+      ).rejects.toThrow(/storage API is not configured/);
+    } finally {
+      await new Promise<void>((resolve) => otherServer.close(() => resolve()));
+    }
+  });
+
   it("validates arguments against the graph", async () => {
     await expect(
       executeQuery(q.Graph.service.inspect(42 as unknown as string), options),
@@ -523,6 +618,7 @@ describe("internal socket", () => {
       backups,
       schedule,
       state,
+      storage,
     );
 
     await expect(createInternalServer({ socketPath, tokens, engine })).rejects.toThrow(

@@ -1,6 +1,7 @@
 import type Docker from "dockerode";
 import { posix } from "node:path";
 import type { ServiceMount } from "@dldc/deployer-sdk";
+import { containerLogConfig, type LoggingDefaults } from "../service/logging.ts";
 
 /**
  * Validate bind mount sources and return the unique absolute source paths.
@@ -78,6 +79,7 @@ export async function ensureBindMountSources(
   runnerImage: string,
   sources: readonly string[],
   ensured: Set<string>,
+  logging?: LoggingDefaults,
 ): Promise<void> {
   const pending = sources.filter((source) => !ensured.has(source));
   if (pending.length === 0) return;
@@ -96,6 +98,7 @@ export async function ensureBindMountSources(
       HostConfig: {
         NetworkMode: "none",
         Binds: ["/:/host:rw"],
+        ...(logging === undefined ? {} : { LogConfig: containerLogConfig(logging) }),
       },
     });
     try {

@@ -250,6 +250,18 @@ describe("equal", () => {
     ).toBe(true);
   });
 
+  it("treats explicit default logging as equivalent to omitted logging", () => {
+    const plain: ServiceConfig = { image: "nginx", replicas: 1 };
+    const explicitDefault: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      logging: { maxSizeBytes: 10 * 1024 * 1024, maxFiles: 3 },
+    };
+    const partial: ServiceConfig = { image: "nginx", replicas: 1, logging: { maxFiles: 2 } };
+    expect(equal(plain, explicitDefault)).toBe(true);
+    expect(equal(plain, partial)).toBe(false);
+  });
+
   it("detects real differences", () => {
     expect(equal(base, { ...base, replicas: 2 })).toBe(false);
     expect(equal(base, { ...base, image: "nginx" })).toBe(false);

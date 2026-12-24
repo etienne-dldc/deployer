@@ -39,6 +39,9 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.schedule.clear).toBeDefined();
     expect(graph.PublicGraph.updates.status).toBeDefined();
     expect(graph.PublicGraph.updates.start).toBeDefined();
+    expect(graph.PublicGraph.storage.status).toBeDefined();
+    expect(graph.PublicGraph.volumes.list).toBeDefined();
+    expect(graph.PublicGraph.volumes.remove).toBeDefined();
 
     const kindOf = (path: string[]) =>
       webKindFromStructure(getEndpointResponseStructure(graph, ["PublicGraph", ...path]));
@@ -64,6 +67,9 @@ describe("PublicGraph", () => {
     expect(kindOf(["schedule", "clear"])).toBe("mutation");
     expect(kindOf(["updates", "status"])).toBe("query");
     expect(kindOf(["updates", "start"])).toBe("mutation");
+    expect(kindOf(["storage", "status"])).toBe("query");
+    expect(kindOf(["volumes", "list"])).toBe("query");
+    expect(kindOf(["volumes", "remove"])).toBe("mutation");
 
     const api = extractApi(graph, ["PublicGraph"]);
     expect(api.entries.map((entry) => entry.name)).toEqual(["PublicGraph"]);
@@ -116,5 +122,17 @@ describe("PublicGraph", () => {
     if (updates?.kind === "namespace") {
       expect(updates.children.map((child) => child.name)).toEqual(["status", "start"]);
     }
+    const storage = api.entries[0]?.children.find((child) => child.name === "storage");
+    expect(storage?.kind).toBe("namespace");
+    if (storage?.kind === "namespace") {
+      expect(storage.children.map((child) => child.name)).toEqual(["status"]);
+    }
+    const volumes = api.entries[0]?.children.find((child) => child.name === "volumes");
+    expect(volumes?.kind).toBe("namespace");
+    if (volumes?.kind === "namespace") {
+      expect(volumes.children.map((child) => child.name)).toEqual(["list", "remove"]);
+    }
+    expect(api.types.map((type) => type.name)).toContain("PublicStorageStatus");
+    expect(api.types.map((type) => type.name)).toContain("PublicVolume");
   });
 });

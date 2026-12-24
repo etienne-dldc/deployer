@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { describePackage, extractDeployPackage, readDeployPackage } from "@dldc/deployer-artifact";
 import type { LogLevel } from "@dldc/deployer-sdk";
 import type { RunTokenStore } from "../internal/tokens.ts";
+import type { LoggingDefaults } from "../service/logging.ts";
 import { ObsoleteStore } from "../service/obsolete.ts";
 import { DeployRepository } from "./repo.ts";
 import { DEFAULT_RUN_TIMEOUT_MS, runDeployContainer } from "./run.ts";
@@ -69,6 +70,8 @@ export interface ApplyServiceOptions {
   schedule?: ScheduleStore;
   /** Optional safety check run before starting an apply/redeploy (for self-update gating). */
   guard?: () => Promise<void>;
+  /** Effective controller default log rotation for deploy run containers. */
+  loggingDefaults?: LoggingDefaults;
 }
 
 /**
@@ -314,6 +317,9 @@ export function createApplyService(options: ApplyServiceOptions): ApplyService {
         socketDir: dirname(options.socketPath),
         timeoutMs: options.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
         onOutput: append,
+        ...(options.loggingDefaults === undefined
+          ? {}
+          : { loggingDefaults: options.loggingDefaults }),
       });
 
       if (result.timedOut) {

@@ -143,6 +143,16 @@ export function AppShell() {
               </li>
               <li>
                 <Link
+                  to="/storage"
+                  className={navLinkClass}
+                  activeOptions={{ exact: true }}
+                  onClick={closeMenu}
+                >
+                  Storage
+                </Link>
+              </li>
+              <li>
+                <Link
                   to="/secrets"
                   className={navLinkClass}
                   activeOptions={{ exact: true }}

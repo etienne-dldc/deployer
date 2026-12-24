@@ -26,6 +26,25 @@ export function pluralize(count: number, singular: string, plural = `${singular}
   return `${String(count)} ${count === 1 ? singular : plural}`;
 }
 
+const BYTE_UNITS = ["KiB", "MiB", "GiB", "TiB"] as const;
+
+/** Format a byte count using binary units (KiB through TiB). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${String(Math.round(bytes))} B`;
+
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  const formatted = Number(value.toFixed(decimals));
+  return `${String(formatted)} ${BYTE_UNITS[unitIndex]}`;
+}
+
 export function describeRedeployResult(result: PublicDeployResult): string {
   const commit = result.commit === null ? "no commit" : `commit ${result.commit.slice(0, 7)}`;
   return `Redeploy ${result.status === "success" ? "succeeded" : "failed"} — ${commit} (run ${result.runId}).`;

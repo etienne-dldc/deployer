@@ -8,6 +8,7 @@ import {
   expectedValueHint,
   filterSecrets,
   filterServices,
+  formatBytes,
   formatRunClockTime,
   formatRunDayLabel,
   formatRunDuration,
@@ -82,6 +83,20 @@ const view: PublicSecretsView = {
 };
 
 describe("format helpers", () => {
+  it("formats byte counts with readable binary units", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(-10)).toBe("0 B");
+    expect(formatBytes(Number.NaN)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1023)).toBe("1023 B");
+    expect(formatBytes(1024)).toBe("1 KiB");
+    expect(formatBytes(1536)).toBe("1.5 KiB");
+    expect(formatBytes(10 * 1024 * 1024)).toBe("10 MiB");
+    expect(formatBytes(1024 ** 3)).toBe("1 GiB");
+    expect(formatBytes(1024 ** 4)).toBe("1 TiB");
+    expect(formatBytes(1.5 * 1024 ** 4)).toBe("1.5 TiB");
+  });
+
   it("matches queries case-insensitively across fields", () => {
     expect(matchesQuery("  ", "anything")).toBe(true);
     expect(matchesQuery("CADDY", "x", "Caddy")).toBe(true);

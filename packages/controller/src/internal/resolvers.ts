@@ -12,6 +12,7 @@ import type { SecretsStore } from "../secrets/store.ts";
 import { declarationsFromWire, snapshotToWire } from "../secrets/wire.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
 import type { StateStore } from "../state/store.ts";
+import type { StorageApi } from "../storage/service.ts";
 import { decodeStateValue, encodeStateValue } from "../state/validation.ts";
 import { RunKey } from "./run-context.ts";
 
@@ -34,6 +35,7 @@ export function createResolvers(
   backups: BackupStore,
   schedule: ScheduleStore,
   state: StateStore,
+  storage?: StorageApi,
 ): TResolver[] {
   return [
     fn(graph.Graph.meta.version, () => PROTOCOL_VERSION),
@@ -139,5 +141,15 @@ export function createResolvers(
     }),
 
     fn(graph.Graph.state.delete, (_context, [namespace, key]) => state.delete(namespace, key)),
+
+    fn(graph.Graph.storage.usage, (_context, [request]) => {
+      if (storage === undefined) throw new Error("storage API is not configured");
+      return storage.usage(request ?? {});
+    }),
+
+    fn(graph.Graph.storage.prunePaths, (_context, [options]) => {
+      if (storage === undefined) throw new Error("storage API is not configured");
+      return storage.prunePaths(options);
+    }),
   ];
 }

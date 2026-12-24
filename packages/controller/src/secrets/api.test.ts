@@ -40,6 +40,14 @@ async function setup() {
     updateDisabled: false,
     updateCheckIntervalMs: 300_000,
     updateHealthTimeoutMs: 120_000,
+    logMaxSizeBytes: 10 * 1024 * 1024,
+    logMaxFiles: 3,
+    runRetentionCount: 100,
+    runRetentionDays: 30,
+    repoHistoryCount: 100,
+    imagePruneAgeDays: 7,
+    maintenanceIntervalMs: 21_600_000,
+    storageRoots: ["/src/data"],
   };
   const store = new SecretsStore(secretsDir);
   const baseUrl = await startServer(config, store);

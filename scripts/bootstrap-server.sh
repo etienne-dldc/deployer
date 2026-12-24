@@ -21,6 +21,9 @@ SECRETS_WRAPPER_PATH="/usr/local/bin/deployer-secrets"
 STATE_CLI_PATH="/usr/local/bin/deployer-state.mjs"
 STATE_WRAPPER_PATH="/usr/local/bin/deployer-state"
 SSH_PUBLIC_KEY="${DEPLOYER_SSH_PUBLIC_KEY:-}"
+LOG_MAX_SIZE="${DEPLOYER_LOG_MAX_SIZE:-10m}"
+LOG_MAX_FILES="${DEPLOYER_LOG_MAX_FILES:-3}"
+STORAGE_ROOTS="${DEPLOYER_STORAGE_ROOTS:-}"
 SSH_KEY_FILE=""
 TMP_DIR=""
 
@@ -67,6 +70,13 @@ Environment:
                               (default: ghcr.io/etienne-dldc/deployer:latest)
   DEPLOYER_RUNNER_IMAGE       Runner image
                               (default: ghcr.io/etienne-dldc/deployer-runner-base:latest)
+  DEPLOYER_LOG_MAX_SIZE       Max size per Docker json-file log (default: 10m);
+                              stored in controller.env for managed services/jobs too
+  DEPLOYER_LOG_MAX_FILES      Max rotated Docker json-file logs (default: 3);
+                              stored in controller.env for managed services/jobs too
+  DEPLOYER_STORAGE_ROOTS      Comma-separated absolute allowed host storage roots
+                              for ctx.storage (default: /src/data); persisted in
+                              controller.env only when supplied
   DEPLOYER_SWARM_ADVERTISE_ADDR  Passed to `docker swarm init --advertise-addr`
   DEPLOYER_SKIP_PULL=1        Use already-local images instead of pulling
   DEPLOYER_NODE_VERSION       Node.js major to install when missing (default: 26)
@@ -114,6 +124,8 @@ validate_config() {
   [[ -n "$DATA_DIR" && "$DATA_DIR" != "/" ]] || die "DEPLOYER_DATA_DIR cannot be /"
   [[ -n "$CONTROLLER_IMAGE" ]] || die "DEPLOYER_CONTROLLER_IMAGE cannot be empty"
   [[ -n "$RUNNER_IMAGE" ]] || die "DEPLOYER_RUNNER_IMAGE cannot be empty"
+  [[ -n "$LOG_MAX_SIZE" ]] || die "DEPLOYER_LOG_MAX_SIZE cannot be empty"
+  [[ -n "$LOG_MAX_FILES" ]] || die "DEPLOYER_LOG_MAX_FILES cannot be empty"
 
   if [[ -n "$SSH_KEY_FILE" ]]; then
     [[ -r "$SSH_KEY_FILE" ]] || die "cannot read SSH public key file: $SSH_KEY_FILE"
@@ -366,6 +378,11 @@ write_token() {
     printf 'HOST=0.0.0.0\n'
     printf 'DOCKER_SOCKET=/var/run/docker.sock\n'
     printf 'DEPLOYER_DOCKER_CONFIG=/root/.docker/config.json\n'
+    printf 'DEPLOYER_LOG_MAX_SIZE=%s\n' "$LOG_MAX_SIZE"
+    printf 'DEPLOYER_LOG_MAX_FILES=%s\n' "$LOG_MAX_FILES"
+    if [[ -n "$STORAGE_ROOTS" ]]; then
+      printf 'DEPLOYER_STORAGE_ROOTS=%s\n' "$STORAGE_ROOTS"
+    fi
   } > "$tmp_env"
   chown root:root "$tmp_env"
   chmod 600 "$tmp_env"
@@ -484,6 +501,9 @@ start_controller() {
     --name "$CONTAINER_NAME" \
     --restart unless-stopped \
     --label com.deployer.managed=true \
+    --log-driver json-file \
+    --log-opt "max-size=$LOG_MAX_SIZE" \
+    --log-opt "max-file=$LOG_MAX_FILES" \
     -p 127.0.0.1:8787:8787 \
     --env-file "$CONTROLLER_ENV_FILE" \
     -v /var/run/docker.sock:/var/run/docker.sock \

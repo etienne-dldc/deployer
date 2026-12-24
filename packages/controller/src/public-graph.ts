@@ -8,7 +8,10 @@ import type {
   PublicSecretValueInput,
   PublicServiceRemoveResult,
   PublicServiceSummary,
+  PublicStorageStatus,
   PublicUpdateStatus,
+  PublicVolume,
+  PublicVolumeRemoveResult,
 } from "@dldc/deployer-api";
 import {
   createBuiltins,
@@ -47,6 +50,13 @@ export type PublicRedeployStartHandler = () => Promise<PublicDeployStartResult>;
 export interface UpdatesApi {
   status(): Promise<PublicUpdateStatus>;
   start(): Promise<PublicUpdateStatus>;
+}
+
+/** Storage/volume API behind the `storage` and `volumes` namespaces. */
+export interface PublicStorageApi {
+  status(): Promise<PublicStorageStatus>;
+  listVolumes(): Promise<PublicVolume[]>;
+  removeVolume(name: string): Promise<PublicVolumeRemoveResult>;
 }
 
 function unavailableUpdateStatus(): PublicUpdateStatus {
@@ -109,10 +119,17 @@ export function createPublicGraphEngine(
   schedule: ScheduleStore,
   startRedeploy?: PublicRedeployStartHandler,
   updates?: UpdatesApi,
+  storage?: PublicStorageApi,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
     builtins: createBuiltins({ ...webBuiltins }),
   });
+  const requireStorage = (): PublicStorageApi => {
+    if (storage === undefined) {
+      throw new Error("storage API is not configured");
+    }
+    return storage;
+  };
   const resolvers: TResolver[] = [
     queryResolver(graph.PublicGraph.services.list, () => listServiceSummaries(services, obsolete)),
     mutationResolver(graph.PublicGraph.services.remove, (_context, [name]) =>
@@ -180,6 +197,11 @@ export function createPublicGraphEngine(
       }
       return await updates.start();
     }),
+    queryResolver(graph.PublicGraph.storage.status, () => requireStorage().status()),
+    queryResolver(graph.PublicGraph.volumes.list, () => requireStorage().listVolumes()),
+    mutationResolver(graph.PublicGraph.volumes.remove, (_context, [name]) =>
+      requireStorage().removeVolume(name),
+    ),
   ];
   const engine = createEngine({
     graph,

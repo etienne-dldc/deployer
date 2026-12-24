@@ -451,6 +451,10 @@ describe("createServiceManager", () => {
         HostConfig: {
           NetworkMode: "none",
           Binds: ["/:/host:rw"],
+          LogConfig: {
+            Type: "json-file",
+            Config: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+          },
         },
       },
     ]);
@@ -506,6 +510,10 @@ describe("createServiceManager", () => {
         HostConfig: {
           NetworkMode: "none",
           Binds: ["/:/host:rw"],
+          LogConfig: {
+            Type: "json-file",
+            Config: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+          },
         },
       },
     ]);
@@ -712,6 +720,120 @@ describe("createServiceManager", () => {
     await manager.update("web", { ...config, replicas: 2 }, 7);
 
     expect(body).toMatchObject({ Name: "web", version: 7 });
+  });
+
+  it("writes bounded log config, supports overrides and ignores explicit defaults", async () => {
+    let createdBody: unknown;
+    const manager = createServiceManager(
+      fakeDocker({
+        onCreate: (options) => {
+          createdBody = options;
+        },
+        inspect: () => ({
+          Spec: {
+            TaskTemplate: {
+              ContainerSpec: { Image: "nginx" },
+              LogDriver: {
+                Name: "json-file",
+                Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+              },
+            },
+            Mode: { Replicated: { Replicas: 1 } },
+          },
+          Version: { Index: 3 },
+        }),
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await manager.create("web", { image: "nginx", replicas: 1 });
+    expect(createdBody).toMatchObject({
+      TaskTemplate: {
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+        },
+      },
+    });
+
+    // Inspect omits the default, and explicit default logging is a no-op update.
+    await expect(manager.inspect("web")).resolves.toEqual({
+      name: "web",
+      config: { image: "nginx", replicas: 1 },
+      version: 3,
+    });
+    let updates = 0;
+    const noopManager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({
+          Spec: {
+            TaskTemplate: {
+              ContainerSpec: { Image: "nginx" },
+              LogDriver: {
+                Name: "json-file",
+                Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+              },
+            },
+            Mode: { Replicated: { Replicas: 1 } },
+          },
+          Version: { Index: 3 },
+        }),
+        onUpdate: () => {
+          updates += 1;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+    await expect(
+      noopManager.update(
+        "web",
+        {
+          image: "nginx",
+          replicas: 1,
+          logging: { maxSizeBytes: 10 * 1024 * 1024, maxFiles: 3 },
+        },
+        3,
+      ),
+    ).resolves.toEqual({ version: 3 });
+    expect(updates).toBe(0);
+
+    let updateBody: unknown;
+    const customManager = createServiceManager(
+      fakeDocker({
+        inspect: () => ({
+          Spec: {
+            TaskTemplate: {
+              ContainerSpec: { Image: "nginx" },
+              LogDriver: {
+                Name: "json-file",
+                Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+              },
+            },
+            Mode: { Replicated: { Replicas: 1 } },
+          },
+          Version: { Index: 4 },
+        }),
+        onUpdate: (options) => {
+          updateBody = options;
+        },
+      }),
+      rootDir,
+      {
+        runnerImage: RUNNER_IMAGE,
+        loggingDefaults: { maxSizeBytes: 2 * 1024 * 1024, maxFiles: 5 },
+      },
+    );
+    await customManager.update("web", { image: "nginx", replicas: 1, logging: { maxFiles: 2 } }, 4);
+    expect(updateBody).toMatchObject({
+      TaskTemplate: {
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(2 * 1024 * 1024), "max-file": "2" },
+        },
+      },
+    });
   });
 
   it("hot-reloads in place for content-only and mode-only file changes", async () => {

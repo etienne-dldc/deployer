@@ -12,6 +12,7 @@ import type { ScheduleStore } from "../schedule/store.ts";
 import type { SecretsStore } from "../secrets/store.ts";
 import type { ObsoleteStore } from "../service/obsolete.ts";
 import { StateStore } from "../state/store.ts";
+import type { StorageApi } from "../storage/service.ts";
 import { createResolvers, type DeployerGraph } from "./resolvers.ts";
 
 /**
@@ -45,6 +46,7 @@ export function createDeployerEngine(
   backups: BackupStore,
   schedule: ScheduleStore,
   state: StateStore = new StateStore(backups.rootDir),
+  storage?: StorageApi,
 ): DeployerEngine {
   const graph = parse<{ Graph: Graph }>(readSchemaSource());
   const engine = createEngine({
@@ -62,6 +64,7 @@ export function createDeployerEngine(
       backups,
       schedule,
       state,
+      storage,
     ),
   });
 

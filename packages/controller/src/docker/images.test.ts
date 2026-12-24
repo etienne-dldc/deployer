@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import type Docker from "dockerode";
 import { describe, expect, it } from "vitest";
-import { createImageManager } from "./images.ts";
+import { createImageManager, pruneUnusedImages } from "./images.ts";
 
 function dockerError(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode, json: { message } });
@@ -333,5 +333,181 @@ describe("createImageManager", () => {
     await expect(createImageManager(fake.docker).resolve("nginx:latest")).rejects.toThrow(
       /failed to inspect image "nginx:latest"[\s\S]*no such image/,
     );
+  });
+});
+
+describe("pruneUnusedImages", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = new Date("2026-04-01T00:00:00.000Z");
+  const oldSeconds = (now.getTime() - 10 * DAY) / 1000;
+  const newSeconds = (now.getTime() - 1 * DAY) / 1000;
+
+  function pruneFake(options: {
+    images: {
+      Id: string;
+      RepoTags?: string[];
+      RepoDigests?: string[];
+      Created: number;
+    }[];
+    containers?: { Image?: string; ImageID?: string }[];
+    services?: {
+      Spec?: { TaskTemplate?: { ContainerSpec?: { Image?: string } } };
+      PreviousSpec?: { TaskTemplate?: { ContainerSpec?: { Image?: string } } };
+    }[];
+    controllerInspect?: () => unknown;
+    remove?: (ref: string, removeOptions: unknown) => unknown;
+    listContainers?: () => unknown[];
+    listServices?: () => unknown[];
+  }) {
+    const removals: { ref: string; options: unknown }[] = [];
+    const logs: string[] = [];
+    const docker = {
+      listImages: async () => options.images,
+      listContainers: async () => options.listContainers?.() ?? options.containers ?? [],
+      listServices: async () => options.listServices?.() ?? options.services ?? [],
+      getImage: (ref: string) => ({
+        inspect: async () => ({}),
+        remove: async (removeOptions: unknown) => {
+          removals.push({ ref, options: removeOptions });
+          if (options.remove) return await options.remove(ref, removeOptions);
+          return {};
+        },
+      }),
+      getContainer: () => ({
+        inspect: async () => {
+          if (options.controllerInspect) return await options.controllerInspect();
+          throw dockerError(404, "no such container");
+        },
+      }),
+    };
+    return {
+      docker: docker as unknown as Docker,
+      removals,
+      logs,
+      run: (pruneOptions: Parameters<typeof pruneUnusedImages>[1] = {}) =>
+        pruneUnusedImages(docker as unknown as Docker, {
+          now,
+          log: (message) => logs.push(message),
+          ...pruneOptions,
+        }),
+    };
+  }
+
+  it("protects containers, current and previous service images, runner and controller images", async () => {
+    const fake = pruneFake({
+      images: [
+        { Id: "sha256:container-id", RepoTags: ["container:latest"], Created: oldSeconds },
+        { Id: "sha256:prev-id", RepoTags: ["prev:latest"], Created: oldSeconds },
+        { Id: "sha256:service-id", RepoDigests: ["svc@sha256:svc"], Created: oldSeconds },
+        { Id: "sha256:runner-id", RepoTags: ["runner:latest"], Created: oldSeconds },
+        { Id: "sha256:controller-id", RepoTags: ["controller:latest"], Created: oldSeconds },
+        { Id: "sha256:explicit-id", RepoTags: ["explicit:latest"], Created: oldSeconds },
+        { Id: "sha256:unused-id", RepoTags: ["old/unused:latest"], Created: oldSeconds },
+      ],
+      containers: [{ Image: "container:latest", ImageID: "sha256:container-id" }],
+      services: [
+        {
+          Spec: {
+            TaskTemplate: { ContainerSpec: { Image: "svc@sha256:svc" } },
+          },
+          PreviousSpec: {
+            TaskTemplate: { ContainerSpec: { Image: "prev:latest" } },
+          },
+        },
+      ],
+      controllerInspect: () => ({
+        Config: { Image: "controller:latest" },
+        Image: "sha256:controller-id",
+      }),
+    });
+
+    const result = await fake.run({
+      runnerImage: "runner:latest",
+      controllerContainer: "deployer-controller",
+      protectedImages: ["explicit:latest"],
+    });
+    expect(result.scanned).toBe(7);
+    expect(result.protected).toBe(6);
+    expect(result.skippedRecent).toBe(0);
+    expect(result.removed).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(fake.removals.map((removal) => removal.ref)).toEqual([
+      "old/unused:latest",
+      "sha256:unused-id",
+    ]);
+    expect(
+      fake.removals.every((removal) => (removal.options as { force?: boolean }).force === false),
+    ).toBe(true);
+  });
+
+  it("skips images newer than the prune age", async () => {
+    const fake = pruneFake({
+      images: [
+        { Id: "sha256:recent-id", RepoTags: ["recent:latest"], Created: newSeconds },
+        { Id: "sha256:old-id", RepoTags: ["old:latest"], Created: oldSeconds },
+      ],
+    });
+    const result = await fake.run({ maxAgeDays: 7 });
+    expect(result.skippedRecent).toBe(1);
+    expect(result.removed).toBe(1);
+    expect(fake.removals[0]?.ref).toBe("old:latest");
+  });
+
+  it("removes every tag of an old multi-tag image safely and collects failures", async () => {
+    const fake = pruneFake({
+      images: [
+        { Id: "sha256:multi", RepoTags: ["a:1", "b:2"], Created: oldSeconds },
+        { Id: "sha256:fail", RepoTags: ["fail:1"], Created: oldSeconds },
+      ],
+      remove: (ref) => {
+        if (ref === "fail:1" || ref === "sha256:fail") {
+          throw new Error("image is in use");
+        }
+        if (ref === "sha256:multi" || ref === "sha256:fail") {
+          throw dockerError(404, "no such image");
+        }
+        return {};
+      },
+    });
+
+    const result = await fake.run();
+    expect(result.removed).toBe(1);
+    expect(result.failed).toBe(1);
+    expect(result.errors.join("\n")).toContain("image is in use");
+    expect(fake.logs.join("\n")).toContain("image is in use");
+    expect(fake.removals.map((removal) => removal.ref)).toEqual([
+      "a:1",
+      "b:2",
+      "sha256:multi",
+      "fail:1",
+      "sha256:fail",
+    ]);
+  });
+
+  it("removes nothing when protection queries fail", async () => {
+    const fake = pruneFake({
+      images: [{ Id: "sha256:old", RepoTags: ["old:latest"], Created: oldSeconds }],
+      listContainers: () => {
+        throw new Error("docker unavailable");
+      },
+    });
+    const result = await fake.run();
+    expect(result.removed).toBe(0);
+    expect(result.failed).toBe(1);
+    expect(result.errors.join("\n")).toContain("cannot list containers");
+    expect(fake.removals).toEqual([]);
+  });
+
+  it("is exposed on the image manager with configured protections", async () => {
+    const fake = pruneFake({
+      images: [
+        { Id: "sha256:runner", RepoTags: ["runner:1"], Created: oldSeconds },
+        { Id: "sha256:unused", RepoTags: ["unused:1"], Created: oldSeconds },
+      ],
+    });
+    const manager = createImageManager(fake.docker, { runnerImage: "runner:1" });
+    const result = await manager.pruneUnused({ now, log: () => undefined });
+    expect(result.protected).toBe(1);
+    expect(result.removed).toBe(1);
   });
 });

@@ -144,6 +144,43 @@ export interface PublicSecretsRestoreResult {
   view: PublicSecretsView;
 }
 
+export interface PublicVolume {
+  name: string;
+  driver: string;
+  createdAt: string | null;
+  inUse: boolean;
+  usedBy: string[];
+}
+
+export interface PublicVolumeRemoveResult {
+  name: string;
+  deleted: boolean;
+}
+
+export interface PublicStorageDisk {
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+}
+
+export interface PublicStorageDefaults {
+  logMaxSizeBytes: number;
+  logMaxFiles: number;
+  runRetentionCount: number;
+  runRetentionDays: number;
+  repoHistoryCount: number;
+  imagePruneAgeDays: number;
+  storageRoots: string[];
+}
+
+export interface PublicStorageStatus {
+  disk: PublicStorageDisk;
+  controllerDataBytes: number;
+  volumeCount: number;
+  unusedVolumeCount: number;
+  defaults: PublicStorageDefaults;
+}
+
 export type PublicUpdateState = "idle" | "updating" | "succeeded" | "failed";
 
 export interface PublicUpdateStatus {
@@ -242,5 +279,15 @@ export interface PublicGraph {
     status: () => QueryResult<PublicUpdateStatus>;
     /** Start a validated self-update to the latest published release of the trusted controller repository. */
     start: () => MutationResult<PublicUpdateStatus>;
+  };
+  storage: {
+    /** Disk usage, controller data size, volume counts and effective controller defaults. */
+    status: () => QueryResult<PublicStorageStatus>;
+  };
+  volumes: {
+    /** All Docker volumes sorted by name, with in-use references from containers and services. */
+    list: () => QueryResult<PublicVolume[]>;
+    /** Remove one unused volume without force; in-use volumes return 409. */
+    remove: (name: string) => MutationResult<PublicVolumeRemoveResult>;
   };
 }

@@ -47,6 +47,20 @@ export interface FinishDeployRunInput {
   nextRun?: ScheduledRun | null;
 }
 
+export interface PruneDeployRunsOptions {
+  /** Number of newest runs always kept. */
+  keepCount: number;
+  /** Runs must also be older than this many days to be removed. */
+  maxAgeDays: number;
+  /** Reference time for age checks; defaults to now. */
+  now?: Date | number | string;
+}
+
+export interface PruneDeployRunsResult {
+  removed: string[];
+  count: number;
+}
+
 export interface DeployRunWriter {
   /** Queue a log chunk; writes are serialized in call order. */
   append(text: string): void;
@@ -274,6 +288,66 @@ export class DeployRunStore {
     return { ...summary, logs };
   }
 
+  /**
+   * Remove old finished runs. A run is removed only when it is both beyond
+   * `keepCount` newest runs and older than `maxAgeDays` (the exact boundary is
+   * kept). Active runs are never removed, and corrupt directories are ignored.
+   */
+  async prune(options: PruneDeployRunsOptions): Promise<PruneDeployRunsResult> {
+    if (!Number.isInteger(options.keepCount) || options.keepCount < 1) {
+      throw new Error("prune keepCount must be a positive integer");
+    }
+    if (!Number.isInteger(options.maxAgeDays) || options.maxAgeDays < 1) {
+      throw new Error("prune maxAgeDays must be a positive integer");
+    }
+    const nowMs = resolveNowMs(options.now);
+    const cutoffMs = nowMs - options.maxAgeDays * 24 * 60 * 60 * 1000;
+    const entries = await this.#readRunEntries();
+    const records: {
+      runId: string;
+      startedAtMs: number;
+      startedAt: string;
+      active: boolean;
+    }[] = [];
+
+    for (const runId of entries) {
+      let summary: DeployRunSummary | null;
+      try {
+        summary = await this.#readMeta(runId);
+      } catch {
+        // Corrupt or partially created runs are ignored, never blindly deleted.
+        continue;
+      }
+      if (summary === null) continue;
+      const startedAtMs = Date.parse(summary.startedAt);
+      if (!Number.isFinite(startedAtMs)) continue;
+      records.push({
+        runId,
+        startedAtMs,
+        startedAt: summary.startedAt,
+        active: ACTIVE_RUNS.has(this.#runDir(runId)),
+      });
+    }
+
+    records.sort(
+      (a, b) =>
+        b.startedAt.localeCompare(a.startedAt) ||
+        b.startedAtMs - a.startedAtMs ||
+        b.runId.localeCompare(a.runId),
+    );
+
+    const removed: string[] = [];
+    for (const [index, record] of records.entries()) {
+      if (record.active) continue;
+      if (index < options.keepCount) continue;
+      if (record.startedAtMs >= cutoffMs) continue;
+      await rm(this.#runDir(record.runId), { recursive: true, force: true });
+      removed.push(record.runId);
+    }
+
+    return { removed, count: removed.length };
+  }
+
   /** Mark every stale running record as failed; returns how many changed. */
   async recoverInterrupted(): Promise<number> {
     const entries = await this.#readRunEntries();
@@ -451,6 +525,16 @@ function parseMeta(runId: string, content: string, path: string): DeployRunSumma
     finishedAt,
     nextRun,
   };
+}
+
+function resolveNowMs(now: Date | number | string | undefined): number {
+  if (now === undefined) return Date.now();
+  const value =
+    now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(now);
+  if (!Number.isFinite(value)) {
+    throw new Error("prune now must be a valid date");
+  }
+  return value;
 }
 
 function errorMessage(error: unknown): string {

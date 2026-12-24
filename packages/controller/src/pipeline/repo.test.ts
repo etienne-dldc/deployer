@@ -131,4 +131,99 @@ describe("DeployRepository", () => {
       "asset\n",
     );
   });
+
+  it("compacts history to the newest kept commits while preserving trees, messages and worktree", async () => {
+    const commits: string[] = [];
+    for (let index = 1; index <= 5; index += 1) {
+      const sha = await repository.commitWorktree(async (target) => {
+        await writeFile(join(target, "package.json"), `{"name":"demo","version":"${index}"}\n`);
+        await writeFile(join(target, "index.js"), `console.log(${index});\n`);
+      }, `deploy ${index}`);
+      commits.push(sha);
+    }
+
+    const result = await repository.compactHistory({ keepCount: 2 });
+    expect(result.compacted).toBe(true);
+    expect(result.commitsBefore).toBe(5);
+    expect(result.commitsAfter).toBe(2);
+    expect(result.head).not.toBe(commits[4]);
+
+    const { stdout: log } = await exec("git", ["log", "--first-parent", "--format=%s", "HEAD"], {
+      cwd: repository.directory,
+    });
+    expect(log.trim().split("\n")).toEqual(["deploy 5", "deploy 4"]);
+
+    const head = await repository.headCommit();
+    expect(head).toBe(result.head);
+    await expect(repository.show(head!, "package.json")).resolves.toBe(
+      '{"name":"demo","version":"5"}\n',
+    );
+    await expect(repository.show(head!, "index.js")).resolves.toBe("console.log(5);\n");
+    await expect(readFile(join(repository.directory, "package.json"), "utf8")).resolves.toBe(
+      '{"name":"demo","version":"5"}\n',
+    );
+    await expect(readFile(join(repository.directory, "index.js"), "utf8")).resolves.toBe(
+      "console.log(5);\n",
+    );
+    const { stdout: status } = await exec("git", ["status", "--porcelain"], {
+      cwd: repository.directory,
+    });
+    expect(status).toBe("");
+
+    // Old commits are pruned and unreachable.
+    for (const old of commits.slice(0, 3)) {
+      await expect(
+        exec("git", ["cat-file", "-e", `${old}^{commit}`], {
+          cwd: repository.directory,
+        }),
+      ).rejects.toThrow();
+    }
+
+    // The compacted repo still works for new commits and archives.
+    const next = await repository.commitWorktree(async (target) => {
+      await writeFile(join(target, "package.json"), '{"name":"demo","version":"6"}\n');
+    }, "deploy 6");
+    const { stdout: count } = await exec("git", ["rev-list", "--count", "HEAD"], {
+      cwd: repository.directory,
+    });
+    expect(count.trim()).toBe("3");
+    await expect(readCommit(next)).resolves.toEqual({
+      "package.json": '{"name":"demo","version":"6"}\n',
+    });
+  });
+
+  it("is a no-op when history is at or below the keep count", async () => {
+    for (let index = 1; index <= 2; index += 1) {
+      await repository.commitWorktree(async (target) => {
+        await writeFile(join(target, "index.js"), `${index}\n`);
+      }, `deploy ${index}`);
+    }
+    const head = await repository.headCommit();
+    const result = await repository.compactHistory({ keepCount: 2 });
+    expect(result).toEqual({
+      compacted: false,
+      commitsBefore: 2,
+      commitsAfter: 2,
+      head,
+    });
+    await expect(repository.headCommit()).resolves.toBe(head);
+
+    await expect(repository.compactHistory({ keepCount: 0 })).rejects.toThrow(/keepCount/);
+  });
+
+  it("treats a fresh or missing repository as a compaction no-op", async () => {
+    await expect(repository.compactHistory({ keepCount: 1 })).resolves.toEqual({
+      compacted: false,
+      commitsBefore: 0,
+      commitsAfter: 0,
+      head: null,
+    });
+    await repository.ensure();
+    await expect(repository.compactHistory({ keepCount: 1 })).resolves.toEqual({
+      compacted: false,
+      commitsBefore: 0,
+      commitsAfter: 0,
+      head: null,
+    });
+  });
 });

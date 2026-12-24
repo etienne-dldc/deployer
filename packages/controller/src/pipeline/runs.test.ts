@@ -297,4 +297,74 @@ describe("DeployRunStore", () => {
     );
     await expect(runs.get(invalidId)).rejects.toThrow(/ISO-8601/);
   });
+
+  it("prunes runs beyond both count and age while protecting active and corrupt entries", async () => {
+    const now = new Date("2026-04-01T00:00:00.000Z");
+    const ids = {
+      oldest: randomUUID(),
+      older: randomUUID(),
+      boundary: randomUUID(),
+      recent: randomUUID(),
+      active: randomUUID(),
+    };
+    const writeRun = async (
+      runId: string,
+      startedAt: string,
+      status: "success" | "failed" | "running" = "success",
+    ): Promise<void> => {
+      await writeRawRun(
+        runId,
+        {
+          runId,
+          kind: "apply",
+          status,
+          commit: null,
+          startedAt,
+          finishedAt: status === "running" ? null : startedAt,
+        },
+        `${runId}\n`,
+      );
+    };
+
+    await writeRun(ids.oldest, "2026-01-01T00:00:00.000Z"); // beyond count + old
+    await writeRun(ids.older, "2026-02-01T00:00:00.000Z"); // beyond count + old
+    await writeRun(ids.boundary, "2026-03-02T00:00:00.000Z"); // exactly 30 days, kept
+    await writeRun(ids.recent, "2026-03-31T00:00:00.000Z"); // recent, kept
+    // Active running run is old and beyond count but must never be removed.
+    const activeWriter = await runs.start({
+      runId: ids.active,
+      kind: "apply",
+      startedAt: "2025-12-01T00:00:00.000Z",
+    });
+
+    // Corrupt entries are ignored: invalid directory name and invalid metadata.
+    const runsRoot = join(directory, RUNS_DIRNAME);
+    await mkdir(join(runsRoot, "not-a-uuid"), { recursive: true });
+    const corruptId = randomUUID();
+    await mkdir(join(runsRoot, corruptId), { recursive: true });
+    await writeFile(join(runsRoot, corruptId, RUN_META_FILENAME), "{bad json\n");
+
+    const result = await runs.prune({ keepCount: 1, maxAgeDays: 30, now });
+    expect(result.removed.sort()).toEqual([ids.older, ids.oldest].sort());
+    expect(result.count).toBe(2);
+
+    await expect(runs.get(ids.boundary)).resolves.toMatchObject({ status: "success" });
+    await expect(runs.get(ids.recent)).resolves.toMatchObject({ status: "success" });
+    await expect(runs.get(ids.oldest)).rejects.toBeInstanceOf(DeployRunNotFoundError);
+    await expect(runs.get(ids.older)).rejects.toBeInstanceOf(DeployRunNotFoundError);
+    expect(await runs.get(ids.active)).toMatchObject({ status: "running" });
+    await expect(readFile(join(runsRoot, corruptId, RUN_META_FILENAME), "utf8")).resolves.toBe(
+      "{bad json\n",
+    );
+
+    await activeWriter.finish({ status: "success" });
+  });
+
+  it("validates prune options", async () => {
+    await expect(runs.prune({ keepCount: 0, maxAgeDays: 30 })).rejects.toThrow(/keepCount/);
+    await expect(runs.prune({ keepCount: 1, maxAgeDays: 0 })).rejects.toThrow(/maxAgeDays/);
+    await expect(runs.prune({ keepCount: 1, maxAgeDays: 30, now: "not-a-date" })).rejects.toThrow(
+      /valid date/,
+    );
+  });
 });

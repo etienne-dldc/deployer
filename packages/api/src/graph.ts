@@ -90,6 +90,15 @@ export interface ServiceConfig {
   update?: UpdateConfig;
   rollback?: UpdateConfig;
   stopGracePeriodMs?: number;
+  /**
+   * Docker json-file log rotation overrides. Unspecified fields inherit the
+   * controller defaults (10 MiB per file, 3 files); defaults are omitted from
+   * inspected configs so `equal()` stays stable.
+   */
+  logging?: {
+    maxSizeBytes?: number;
+    maxFiles?: number;
+  };
 }
 
 export interface JobRunOptions {
@@ -264,6 +273,78 @@ export interface StateEntryWire {
   json: string;
 }
 
+/** Host storage usage for one path under a configured storage root. */
+export interface StoragePathUsage {
+  path: string;
+  exists: boolean;
+  /** Apparent size sum of files and symlinks below the path, without following symlinks. */
+  bytes: number;
+  files: number;
+  directories: number;
+  /** ISO-8601 modification time of the path itself, or null when missing. */
+  modifiedAt: string | null;
+}
+
+/** Docker volume usage for one named volume. */
+export interface StorageVolumeUsage {
+  name: string;
+  exists: boolean;
+  driver: string | null;
+  createdAt: string | null;
+  inUse: boolean;
+  /** Sorted/deduped references such as `container:<name>` and `service:<name>`. */
+  usedBy: string[];
+}
+
+/** Controller filesystem usage for the disk holding the controller root. */
+export interface StorageDiskUsage {
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+}
+
+export interface StorageUsageRequest {
+  paths?: string[];
+  volumes?: string[];
+}
+
+export interface StorageUsage {
+  disk: StorageDiskUsage;
+  paths: StoragePathUsage[];
+  volumes: StorageVolumeUsage[];
+}
+
+/** One direct child entry removed (or eligible for removal in a dry run). */
+export interface StoragePruneEntry {
+  name: string;
+  /** Host path of the direct child entry. */
+  path: string;
+  bytes: number;
+  modifiedAt: string;
+}
+
+export interface StoragePruneOptions {
+  /** Absolute, normalized path strictly below one configured storage root. */
+  path: string;
+  /** Delete only entries older than this many days (integer >= 1). */
+  maxAgeDays?: number;
+  /** Always keep the newest N entries (integer >= 0). */
+  keepNewest?: number;
+  /** Report candidates without deleting them. Defaults to false. */
+  dryRun?: boolean;
+}
+
+export interface StoragePruneResult {
+  path: string;
+  dryRun: boolean;
+  removedCount: number;
+  keptCount: number;
+  reclaimedBytes: number;
+  /** Removed/candidate entries, newest first, capped at 100. */
+  removed: StoragePruneEntry[];
+  truncated: boolean;
+}
+
 /**
  * The ts-api schema. The same `Graph` is the server's resolver contract and the
  * client's type source. Keep this file self-contained and declarations-only:
@@ -329,5 +410,11 @@ export interface Graph {
     set: (namespace: string, key: string, json: string) => null;
     /** Delete one key; returns true when it existed. */
     delete: (namespace: string, key: string) => boolean;
+  };
+  storage: {
+    /** Measure controller disk usage, allowed host paths and Docker volumes. */
+    usage: (request: StorageUsageRequest) => StorageUsage;
+    /** Delete old direct children of an allowed host path (dry run supported). */
+    prunePaths: (options: StoragePruneOptions) => StoragePruneResult;
   };
 }

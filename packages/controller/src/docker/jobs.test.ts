@@ -225,6 +225,10 @@ describe("createJobManager", () => {
         HostConfig: {
           NetworkMode: "none",
           Binds: ["/:/host:rw"],
+          LogConfig: {
+            Type: "json-file",
+            Config: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+          },
         },
       },
     ]);
@@ -247,6 +251,10 @@ describe("createJobManager", () => {
           { Type: "bind", Source: "/src/data/backups", Target: "/backup" },
           { Type: "volume", Source: "cache", Target: "/cache", ReadOnly: true },
         ],
+        LogConfig: {
+          Type: "json-file",
+          Config: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+        },
       },
       NetworkingConfig: {
         EndpointsConfig: {
@@ -272,9 +280,28 @@ describe("createJobManager", () => {
       output: "",
     });
     expect(fake.pulled).toEqual([]);
-    expect(fake.jobCreate?.HostConfig).toEqual({});
+    expect(fake.jobCreate?.HostConfig).toEqual({
+      LogConfig: {
+        Type: "json-file",
+        Config: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+      },
+    });
     expect(fake.jobCreate?.Env).toBeUndefined();
     expect(fake.jobCreate?.NetworkingConfig).toBeUndefined();
+  });
+
+  it("applies configured log rotation limits to job containers", async () => {
+    const fake = fakeDocker({ imageExists: true });
+    const job = createJobManager(fake.docker, {
+      runnerImage: RUNNER_IMAGE,
+      loggingDefaults: { maxSizeBytes: 2 * 1024 * 1024, maxFiles: 5 },
+    });
+
+    await job.run(baseOptions, context());
+    expect(fake.jobCreate?.HostConfig?.LogConfig).toEqual({
+      Type: "json-file",
+      Config: { "max-size": String(2 * 1024 * 1024), "max-file": "5" },
+    });
   });
 
   it("rejects on non-zero exit and still removes the container", async () => {

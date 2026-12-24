@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -7,6 +7,18 @@ import { extractEntries, parseTar } from "@dldc/deployer-artifact";
 const exec = promisify(execFile);
 
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
+
+export interface CompactHistoryOptions {
+  /** Number of newest first-parent commits to preserve. */
+  keepCount: number;
+}
+
+export interface CompactHistoryResult {
+  compacted: boolean;
+  commitsBefore: number;
+  commitsAfter: number;
+  head: string | null;
+}
 
 /**
  * The single deploy repository.
@@ -45,6 +57,73 @@ export class DeployRepository {
     await this.git(["commit", "-q", "--allow-empty", "-m", message]);
 
     return (await this.git(["rev-parse", "HEAD"])).trim();
+  }
+
+  /**
+   * Rewrite the first-parent history to keep only the newest `keepCount`
+   * commits, preserving each kept commit's tree, message and author/committer
+   * metadata. The worktree is left untouched; old objects are pruned by
+   * expiring reflogs and running gc. Commit SHAs change because parent links
+   * change.
+   */
+  async compactHistory(options: CompactHistoryOptions): Promise<CompactHistoryResult> {
+    if (!Number.isInteger(options.keepCount) || options.keepCount < 1) {
+      throw new Error("compactHistory keepCount must be a positive integer");
+    }
+    if (!(await this.hasGitDirectory())) {
+      return { compacted: false, commitsBefore: 0, commitsAfter: 0, head: null };
+    }
+    const oldHead = await this.headCommit();
+    if (oldHead === null) {
+      return { compacted: false, commitsBefore: 0, commitsAfter: 0, head: null };
+    }
+
+    const rawCommits = (await this.git(["rev-list", "--first-parent", oldHead]))
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "");
+    const commitsBefore = rawCommits.length;
+    if (commitsBefore <= options.keepCount) {
+      return {
+        compacted: false,
+        commitsBefore,
+        commitsAfter: commitsBefore,
+        head: oldHead,
+      };
+    }
+
+    const kept = rawCommits.slice(0, options.keepCount);
+    let parent: string | undefined;
+    let newHead: string | undefined;
+    for (const original of [...kept].reverse()) {
+      const tree = (await this.git(["rev-parse", `${original}^{tree}`])).trim();
+      const metadata = await this.readCommitMetadata(original);
+      const args = ["commit-tree", tree];
+      if (parent !== undefined) args.push("-p", parent);
+      args.push("-F", "-");
+      const newCommit = (await this.gitWithInput(args, metadata.message, metadata.env)).trim();
+      parent = newCommit;
+      newHead = newCommit;
+    }
+
+    if (newHead === undefined) {
+      return {
+        compacted: false,
+        commitsBefore,
+        commitsAfter: commitsBefore,
+        head: oldHead,
+      };
+    }
+
+    await this.git(["update-ref", "HEAD", newHead, oldHead]);
+    await this.git(["reflog", "expire", "--expire=now", "--all"]);
+    await this.git(["gc", "--prune=now", "--quiet"]);
+    return {
+      compacted: true,
+      commitsBefore,
+      commitsAfter: kept.length,
+      head: newHead,
+    };
   }
 
   /** The current history head, or null when no package has been committed. */
@@ -121,6 +200,63 @@ export class DeployRepository {
         .filter((entry) => entry.name !== ".git")
         .map((entry) => rm(join(this.directory, entry.name), { recursive: true, force: true })),
     );
+  }
+
+  private async readCommitMetadata(commit: string): Promise<{
+    message: string;
+    env: Record<string, string>;
+  }> {
+    const raw = await this.git(["cat-file", "commit", commit]);
+    const separator = raw.indexOf("\n\n");
+    const message = separator === -1 ? "" : raw.slice(separator + 2);
+    const fields = (
+      await this.git(["show", "-s", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI", commit])
+    )
+      .replace(/\n$/, "")
+      .split("\0");
+    if (fields.length < 6) {
+      throw new Error(`cannot read commit metadata for ${commit}`);
+    }
+    return {
+      message,
+      env: {
+        GIT_AUTHOR_NAME: fields[0]!,
+        GIT_AUTHOR_EMAIL: fields[1]!,
+        GIT_AUTHOR_DATE: fields[2]!,
+        GIT_COMMITTER_NAME: fields[3]!,
+        GIT_COMMITTER_EMAIL: fields[4]!,
+        GIT_COMMITTER_DATE: fields[5]!,
+      },
+    };
+  }
+
+  private gitWithInput(
+    args: string[],
+    input: string,
+    env: Record<string, string>,
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const child = spawn("git", args, {
+        cwd: this.directory,
+        env: { ...process.env, ...env },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code === 0) resolve(stdout);
+        else reject(new Error(`git ${args[0] ?? ""} failed: ${stderr.trim()}`));
+      });
+      child.stdin.end(input, "utf8");
+    });
   }
 
   private async git(args: string[]): Promise<string> {

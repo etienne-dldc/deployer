@@ -11,6 +11,7 @@ import { createServiceManager } from "./docker/services.ts";
 import { createDeployerEngine } from "./internal/engine.ts";
 import { createInternalServer } from "./internal/server.ts";
 import { RunTokenStore } from "./internal/tokens.ts";
+import { createMaintenanceRunner } from "./maintenance.ts";
 import { createApplyService } from "./pipeline/apply.ts";
 import { DeployRepository } from "./pipeline/repo.ts";
 import { removeOrphanRuns } from "./pipeline/run.ts";
@@ -20,6 +21,7 @@ import { ScheduleStore } from "./schedule/store.ts";
 import { SecretsStore } from "./secrets/store.ts";
 import { ObsoleteStore } from "./service/obsolete.ts";
 import { StateStore } from "./state/store.ts";
+import { createStorageService } from "./storage/service.ts";
 import { createPublicGraphEngine } from "./public-graph.ts";
 import { createServer } from "./server.ts";
 import { UpdateConflictError } from "./update/errors.ts";
@@ -43,22 +45,46 @@ async function runController(): Promise<void> {
 
   const docker = createDockerClient(config.dockerSocket);
   const dockerAuth = createDockerAuthStore(config.dockerConfigPath);
+  const loggingDefaults = {
+    maxSizeBytes: config.logMaxSizeBytes,
+    maxFiles: config.logMaxFiles,
+  };
   const services = createServiceManager(docker, config.rootDir, {
     runnerImage: config.runnerImage,
     dockerAuth,
+    loggingDefaults,
   });
   const networks = createNetworkManager(docker);
-  const images = createImageManager(docker, { dockerAuth });
+  const images = createImageManager(docker, {
+    dockerAuth,
+    runnerImage: config.runnerImage,
+    controllerContainer: config.controllerContainer,
+  });
   const jobs = createJobManager(docker, {
     runnerImage: config.runnerImage,
     dockerAuth,
     maxTimeoutMs: config.jobTimeoutMs,
+    loggingDefaults,
   });
   const secrets = new SecretsStore(join(config.rootDir, "secrets"));
   const obsolete = new ObsoleteStore(config.rootDir);
   const backups = new BackupStore(config.rootDir);
   const schedule = new ScheduleStore(config.rootDir);
   const state = new StateStore(config.rootDir);
+  const storage = createStorageService(docker, {
+    rootDir: config.rootDir,
+    storageRoots: config.storageRoots,
+    runnerImage: config.runnerImage,
+    loggingDefaults,
+    defaults: {
+      logMaxSizeBytes: config.logMaxSizeBytes,
+      logMaxFiles: config.logMaxFiles,
+      runRetentionCount: config.runRetentionCount,
+      runRetentionDays: config.runRetentionDays,
+      repoHistoryCount: config.repoHistoryCount,
+      imagePruneAgeDays: config.imagePruneAgeDays,
+    },
+  });
   const { engine } = createDeployerEngine(
     services,
     secrets,
@@ -70,6 +96,7 @@ async function runController(): Promise<void> {
     backups,
     schedule,
     state,
+    storage,
   );
   const tokens = new RunTokenStore();
   const repository = new DeployRepository(join(config.rootDir, "repo"));
@@ -87,6 +114,7 @@ async function runController(): Promise<void> {
     runs,
     schedule,
     guard: () => updateGuard(),
+    loggingDefaults,
   });
   const updates = createUpdateService({
     docker,
@@ -120,6 +148,7 @@ async function runController(): Promise<void> {
     schedule,
     () => apply.startRedeploy(),
     updates,
+    storage,
   );
   const scheduler = createScheduleScheduler({
     schedule,
@@ -145,6 +174,22 @@ async function runController(): Promise<void> {
     console.error("could not recover interrupted controller update", error);
     return null;
   });
+  const maintenance = createMaintenanceRunner({
+    runs,
+    repository,
+    images,
+    runRetentionCount: config.runRetentionCount,
+    runRetentionDays: config.runRetentionDays,
+    repoHistoryCount: config.repoHistoryCount,
+    imagePruneAgeDays: config.imagePruneAgeDays,
+    intervalMs: config.maintenanceIntervalMs,
+    isBusy: async () =>
+      apply.hasPendingOperations() ||
+      runs.hasActive() ||
+      updates.blocksDeploys() ||
+      (await updates.isUpdateInProgress()),
+  });
+  maintenance.start();
 
   const server = createServer(
     config,
@@ -157,6 +202,7 @@ async function runController(): Promise<void> {
     backups,
     schedule,
     updates,
+    storage,
   );
 
   server.listen(config.port, config.host, () => {
@@ -202,7 +248,7 @@ async function runController(): Promise<void> {
   }
 
   async function closeAll(): Promise<void> {
-    await scheduler.stop();
+    await Promise.all([maintenance.stop(), scheduler.stop()]);
     await Promise.all([closeHttp(), closeInternal()]);
   }
 

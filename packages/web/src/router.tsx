@@ -6,6 +6,7 @@ import { NotFoundPage } from "./pages/NotFoundPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { SecretsPage } from "./pages/SecretsPage.tsx";
 import { ServicesPage } from "./pages/ServicesPage.tsx";
+import { StoragePage } from "./pages/StoragePage.tsx";
 
 const rootRoute = createRootRoute({
   component: AppShell,
@@ -41,6 +42,12 @@ const servicesRoute = createRoute({
   component: ServicesPage,
 });
 
+const storageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/storage",
+  component: StoragePage,
+});
+
 const secretsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/secrets",
@@ -58,6 +65,7 @@ const routeTree = rootRoute.addChildren([
   deploysRoute,
   deployDetailRoute,
   servicesRoute,
+  storageRoute,
   secretsRoute,
   backupsRoute,
 ]);

@@ -21,6 +21,7 @@ export type {
   DeploySecretsApi,
   DeployServiceApi,
   DeployStateApi,
+  DeployStorageApi,
   DeployWaitApi,
   NextRunInput,
   RegistryCredentials,
@@ -33,6 +34,14 @@ export type {
   ServiceBackupState,
   StateEntry,
   StateValue,
+  StorageDiskUsage,
+  StoragePathUsage,
+  StoragePruneEntry,
+  StoragePruneOptions,
+  StoragePruneResult,
+  StorageUsage,
+  StorageUsageRequest,
+  StorageVolumeUsage,
 } from "./context.ts";
 
 export type {

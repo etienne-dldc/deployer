@@ -3,6 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ServiceConfig, ServiceFile, ServiceState, ServiceVersion } from "@dldc/deployer-sdk";
 import { equal } from "../internal/equal.ts";
 import { ServiceFileStore } from "../service/files.ts";
+import {
+  canonicalServiceLogging,
+  resolveLoggingDefaults,
+  type LoggingDefaults,
+} from "../service/logging.ts";
 import { fromSwarm, toSwarm } from "../service/spec.ts";
 import type { DockerAuthStore } from "./auth.ts";
 import { bindMountSources, ensureBindMountSources } from "./binds.ts";
@@ -40,6 +45,8 @@ export interface ServiceManagerOptions {
    * images even when the host has a Docker config.
    */
   dockerAuth?: DockerAuthStore;
+  /** Effective controller default log rotation applied to managed services. */
+  loggingDefaults?: LoggingDefaults;
 }
 
 /**
@@ -55,6 +62,7 @@ export function createServiceManager(
   options: ServiceManagerOptions,
 ): ServiceManager {
   const files = new ServiceFileStore(rootDir);
+  const loggingDefaults = resolveLoggingDefaults(options.loggingDefaults);
   const ensuredBindSources = new Set<string>();
   const networkNameById = new Map<string, string>();
   const knownNetworkNames = new Set<string>();
@@ -118,7 +126,14 @@ export function createServiceManager(
       options.runnerImage,
       bindMountSources(config.mounts),
       ensuredBindSources,
+      loggingDefaults,
     );
+  }
+
+  function normalizeConfig(config: ServiceConfig): ServiceConfig {
+    const logging = canonicalServiceLogging(config.logging, loggingDefaults);
+    const { logging: _logging, ...rest } = config;
+    return logging === undefined ? rest : { ...rest, logging };
   }
 
   async function inspectLive(name: string): Promise<Docker.Service | null> {
@@ -137,12 +152,13 @@ export function createServiceManager(
   ): Promise<ServiceConfig> {
     const resolvedNetworks = networkNames ?? (await resolveNetworkNames([spec]));
     if (name === "") {
-      return fromSwarm(spec, { networkNames: resolvedNetworks });
+      return fromSwarm(spec, { networkNames: resolvedNetworks, loggingDefaults });
     }
     const filesDirectory = files.filesDirectory(name);
     const baseConfig = fromSwarm(spec, {
       managedFilesDirectory: filesDirectory,
       networkNames: resolvedNetworks,
+      loggingDefaults,
     });
     return files.mergeConfig(name, baseConfig);
   }
@@ -192,8 +208,12 @@ export function createServiceManager(
       return states;
     },
 
-    async create(name, config) {
-      const spec = toSwarm(config, { filesDirectory: files.filesDirectory(name) });
+    async create(name, rawConfig) {
+      const config = normalizeConfig(rawConfig);
+      const spec = toSwarm(config, {
+        filesDirectory: files.filesDirectory(name),
+        loggingDefaults,
+      });
       const auth = options.dockerAuth?.authForImage(config.image);
       await ensureServiceBindMountSources(config);
       await files.write(name, config.files, config.reload);
@@ -205,7 +225,8 @@ export function createServiceManager(
       return { version: (await stateOf(name)).version };
     },
 
-    async update(name, config, version) {
+    async update(name, rawConfig, version) {
+      const config = normalizeConfig(rawConfig);
       const live = await inspectLive(name);
       if (!live) {
         throw new Error(`service "${name}" does not exist`);
@@ -260,7 +281,7 @@ export function createServiceManager(
         await files.write(name, config.files, config.reload);
       }
 
-      const spec = toSwarm(config, { filesDirectory });
+      const spec = toSwarm(config, { filesDirectory, loggingDefaults });
       const auth = options.dockerAuth?.authForImage(config.image);
       const forceUpdate = filesChanged && !hasReload && !taskTemplateChanged;
       try {
@@ -369,6 +390,7 @@ function taskTemplateConfig(config: ServiceConfig): ServiceConfig {
     healthcheck: config.healthcheck,
     restart: config.restart,
     stopGracePeriodMs: config.stopGracePeriodMs,
+    logging: config.logging,
   };
 }
 

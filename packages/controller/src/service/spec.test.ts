@@ -76,6 +76,10 @@ describe("toSwarm", () => {
           Args: ["/bin/sh", "-c", "whoami"],
           Env: ["EMPTY=", "EQUALS=a=b", "WHOAMI_NAME=hello"],
         },
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+        },
       },
       Mode: { Replicated: { Replicas: 2 } },
       Labels: { "edge.host": "hello.example.com" },
@@ -114,6 +118,10 @@ describe("toSwarm", () => {
           Delay: 1_500_000_000,
           MaxAttempts: 5,
           Window: 60_000_000_000,
+        },
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
         },
       },
       Mode: { Replicated: { Replicas: 2 } },
@@ -162,6 +170,10 @@ describe("toSwarm", () => {
       TaskTemplate: {
         ContainerSpec: { Image: "nginx", HealthCheck: { Test: ["NONE"] } },
         Networks: [{ Target: "apps" }],
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(10 * 1024 * 1024), "max-file": "3" },
+        },
       },
       Mode: { Replicated: { Replicas: 1 } },
     });
@@ -289,6 +301,57 @@ describe("toSwarm", () => {
         ],
       }),
     ).toThrow("duplicate env var");
+  });
+
+  it("applies the controller default json-file log rotation to every service", () => {
+    const spec = toSwarm(config, {
+      loggingDefaults: { maxSizeBytes: 20 * 1024 * 1024, maxFiles: 5 },
+    });
+    expect(spec.TaskTemplate).toHaveProperty("LogDriver", {
+      Name: "json-file",
+      Options: { "max-size": String(20 * 1024 * 1024), "max-file": "5" },
+    });
+  });
+
+  it("merges per-service logging overrides with controller defaults", () => {
+    const spec = toSwarm(
+      { image: "nginx", replicas: 1, logging: { maxFiles: 7 } },
+      { loggingDefaults: { maxSizeBytes: 2 * 1024 * 1024, maxFiles: 3 } },
+    );
+    expect(spec.TaskTemplate).toHaveProperty("LogDriver", {
+      Name: "json-file",
+      Options: { "max-size": String(2 * 1024 * 1024), "max-file": "7" },
+    });
+
+    const custom = toSwarm({
+      image: "nginx",
+      replicas: 1,
+      logging: { maxSizeBytes: 4 * 1024 * 1024, maxFiles: 2 },
+    });
+    expect(custom.TaskTemplate).toHaveProperty("LogDriver", {
+      Name: "json-file",
+      Options: { "max-size": String(4 * 1024 * 1024), "max-file": "2" },
+    });
+  });
+
+  it("rejects invalid logging bounds", () => {
+    for (const logging of [
+      { maxSizeBytes: 512 },
+      { maxSizeBytes: 1024 * 1024 * 1024 + 1 },
+      { maxSizeBytes: 1.5 },
+      { maxSizeBytes: -1 },
+      { maxFiles: 0 },
+      { maxFiles: 101 },
+      { maxFiles: 1.5 },
+    ]) {
+      expect(() => toSwarm({ image: "nginx", replicas: 1, logging })).toThrow(/logging/);
+    }
+    expect(() =>
+      toSwarm(
+        { image: "nginx", replicas: 1 },
+        { loggingDefaults: { maxSizeBytes: 512, maxFiles: 3 } },
+      ),
+    ).toThrow(/logging/);
   });
 });
 
@@ -542,5 +605,78 @@ describe("fromSwarm", () => {
         TaskTemplate: { ContainerSpec: { Image: "nginx", Command: [] } },
       }),
     ).toEqual({ image: "nginx", replicas: 1 });
+  });
+
+  it("omits logging that matches the effective controller default", () => {
+    const defaults = { maxSizeBytes: 20 * 1024 * 1024, maxFiles: 5 };
+    const live = {
+      TaskTemplate: {
+        ContainerSpec: { Image: "nginx" },
+        LogDriver: {
+          Name: "json-file",
+          Options: { "max-size": String(20 * 1024 * 1024), "max-file": "5" },
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    expect(fromSwarm(live, { loggingDefaults: defaults })).toEqual({
+      image: "nginx",
+      replicas: 1,
+    });
+  });
+
+  it("preserves only logging overrides on round-trip", () => {
+    const defaults = { maxSizeBytes: 20 * 1024 * 1024, maxFiles: 5 };
+    const partial: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      logging: { maxFiles: 2 },
+    };
+    expect(
+      fromSwarm(toSwarm(partial, { loggingDefaults: defaults }), { loggingDefaults: defaults }),
+    ).toEqual(partial);
+
+    const custom: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      logging: { maxSizeBytes: 4 * 1024 * 1024, maxFiles: 7 },
+    };
+    expect(
+      fromSwarm(toSwarm(custom, { loggingDefaults: defaults }), { loggingDefaults: defaults }),
+    ).toEqual(custom);
+  });
+
+  it("normalizes explicit defaults and parses Docker size strings", () => {
+    const defaults = { maxSizeBytes: 20 * 1024 * 1024, maxFiles: 5 };
+    const explicitDefaults: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      logging: { maxSizeBytes: 20 * 1024 * 1024, maxFiles: 5 },
+    };
+    expect(
+      fromSwarm(toSwarm(explicitDefaults, { loggingDefaults: defaults }), {
+        loggingDefaults: defaults,
+      }),
+    ).toEqual({ image: "nginx", replicas: 1 });
+
+    expect(
+      fromSwarm(
+        {
+          TaskTemplate: {
+            ContainerSpec: { Image: "nginx" },
+            LogDriver: {
+              Name: "json-file",
+              Options: { "max-size": "4m", "max-file": "2" },
+            },
+          },
+          Mode: { Replicated: { Replicas: 1 } },
+        },
+        { loggingDefaults: defaults },
+      ),
+    ).toEqual({
+      image: "nginx",
+      replicas: 1,
+      logging: { maxSizeBytes: 4 * 1024 * 1024, maxFiles: 2 },
+    });
   });
 });

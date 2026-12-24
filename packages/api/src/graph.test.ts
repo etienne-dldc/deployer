@@ -35,6 +35,8 @@ describe("Graph", () => {
     expect(graph.Graph.state.list).toBeDefined();
     expect(graph.Graph.state.set).toBeDefined();
     expect(graph.Graph.state.delete).toBeDefined();
+    expect(graph.Graph.storage.usage).toBeDefined();
+    expect(graph.Graph.storage.prunePaths).toBeDefined();
 
     const api = extractApi(graph, ["Graph"]);
     const service = api.entries[0]?.children.find((child) => child.name === "service");
@@ -56,6 +58,13 @@ describe("Graph", () => {
     expect(api.types.map((type) => type.name)).toContain("RegistryCredentials");
     expect(api.types.map((type) => type.name)).toContain("ServiceBackupState");
     expect(api.types.map((type) => type.name)).toContain("ScheduledRun");
+    const storage = api.entries[0]?.children.find((child) => child.name === "storage");
+    expect(storage?.kind).toBe("namespace");
+    if (storage?.kind === "namespace") {
+      expect(storage.children.map((child) => child.name)).toEqual(["usage", "prunePaths"]);
+    }
     expect(api.types.map((type) => type.name)).toContain("StateEntryWire");
+    expect(api.types.map((type) => type.name)).toContain("StorageUsage");
+    expect(api.types.map((type) => type.name)).toContain("StoragePruneResult");
   });
 });

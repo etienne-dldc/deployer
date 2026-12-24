@@ -11,6 +11,11 @@ import type {
 import { bindMountSources, ensureBindMountSources, validateMounts } from "./binds.ts";
 import type { DockerAuthStore } from "./auth.ts";
 import { JOB_CONTAINER_PREFIX, JOB_LABEL, RUN_LABEL } from "./container-labels.ts";
+import {
+  containerLogConfig,
+  resolveLoggingDefaults,
+  type LoggingDefaults,
+} from "../service/logging.ts";
 import { pullImageWithAuth } from "./images.ts";
 import { MultiplexedDecoder } from "./output.ts";
 
@@ -38,6 +43,8 @@ export interface JobManagerOptions {
   dockerAuth?: DockerAuthStore;
   /** Controller-wide cap applied to every job timeout. */
   maxTimeoutMs?: number;
+  /** Effective controller default log rotation for job containers. */
+  loggingDefaults?: LoggingDefaults;
 }
 
 /**
@@ -50,6 +57,7 @@ export interface JobManagerOptions {
  */
 export function createJobManager(docker: Docker, managerOptions: JobManagerOptions): JobManager {
   const ensuredBindSources = new Set<string>();
+  const loggingDefaults = resolveLoggingDefaults(managerOptions.loggingDefaults);
   const maxTimeoutMs = managerOptions.maxTimeoutMs ?? 600_000;
 
   return {
@@ -66,6 +74,7 @@ export function createJobManager(docker: Docker, managerOptions: JobManagerOptio
         managerOptions.runnerImage,
         bindSources,
         ensuredBindSources,
+        loggingDefaults,
       );
       await ensureImageAvailable(docker, options.image, managerOptions.dockerAuth);
 
@@ -83,6 +92,7 @@ export function createJobManager(docker: Docker, managerOptions: JobManagerOptio
       const hostConfig: Docker.HostConfig = {
         ...(firstNetwork === undefined ? {} : { NetworkMode: firstNetwork }),
         ...(mounts.length === 0 ? {} : { Mounts: mounts }),
+        LogConfig: containerLogConfig(loggingDefaults),
       };
       const networkingConfig: Docker.ContainerCreateOptions["NetworkingConfig"] =
         networks.length === 0

@@ -2,6 +2,11 @@ import type Docker from "dockerode";
 import { chmod, mkdir } from "node:fs/promises";
 import { JOB_LABEL, RUN_CONTAINER_PREFIX, RUN_LABEL } from "../docker/container-labels.ts";
 import { MultiplexedDecoder } from "../docker/output.ts";
+import {
+  containerLogConfig,
+  resolveLoggingDefaults,
+  type LoggingDefaults,
+} from "../service/logging.ts";
 
 export { RUN_CONTAINER_PREFIX, RUN_LABEL };
 export const DEFAULT_RUN_TIMEOUT_MS = 600_000;
@@ -22,6 +27,8 @@ export interface RunDeployContainerOptions {
   socketDir: string;
   timeoutMs?: number;
   onOutput?: (text: string) => void;
+  /** Effective controller default log rotation for the run container. */
+  loggingDefaults?: LoggingDefaults;
 }
 
 export const HARNESS_PATH = "/opt/deployer/harness.mjs";
@@ -48,6 +55,7 @@ export async function runDeployContainer(
   await mkdir(options.workDir, { recursive: true });
   // The run user (1000:1000) writes into /work; the controller owns the folder.
   await chmod(options.workDir, 0o777);
+  const loggingDefaults = resolveLoggingDefaults(options.loggingDefaults);
 
   const container = await docker.createContainer({
     name: `${RUN_CONTAINER_PREFIX}${options.runId}`,
@@ -75,6 +83,7 @@ export async function runDeployContainer(
         `${options.workDir}:/work`,
         `${options.socketDir}:/run/deployer`,
       ],
+      LogConfig: containerLogConfig(loggingDefaults),
     },
   });
 

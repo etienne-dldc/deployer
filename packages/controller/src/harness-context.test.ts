@@ -79,6 +79,24 @@ describe("createHarness", () => {
           return [{ key: "alpha", json: "[1,2]" }] as never;
         }
         if (path.join(".") === "Graph.state.delete") return true as never;
+        if (path.join(".") === "Graph.storage.usage") {
+          return {
+            disk: { totalBytes: 100, usedBytes: 40, freeBytes: 60 },
+            paths: [],
+            volumes: [],
+          } as never;
+        }
+        if (path.join(".") === "Graph.storage.prunePaths") {
+          return {
+            path: "/src/data/app",
+            dryRun: true,
+            removedCount: 0,
+            keptCount: 1,
+            reclaimedBytes: 0,
+            removed: [],
+            truncated: false,
+          } as never;
+        }
         return null as never;
       },
     });
@@ -149,6 +167,17 @@ describe("createHarness", () => {
     ).resolves.toBeUndefined();
     await expect(harness.context.state.delete("app", "feature")).resolves.toBe(true);
 
+    await expect(harness.context.storage.usage()).resolves.toEqual({
+      disk: { totalBytes: 100, usedBytes: 40, freeBytes: 60 },
+      paths: [],
+      volumes: [],
+    });
+    const pruneOptions = { path: "/src/data/app", keepNewest: 1, dryRun: true };
+    await expect(harness.context.storage.prunePaths(pruneOptions)).resolves.toMatchObject({
+      path: "/src/data/app",
+      dryRun: true,
+    });
+
     expect(calls.slice(1)).toEqual([
       { path: ["Graph", "service", "inspect"], args: ["hello"] },
       { path: ["Graph", "service", "create"], args: ["hello", config] },
@@ -199,6 +228,8 @@ describe("createHarness", () => {
         args: ["app", "feature", '{"enabled":true}'],
       },
       { path: ["Graph", "state", "delete"], args: ["app", "feature"] },
+      { path: ["Graph", "storage", "usage"], args: [{}] },
+      { path: ["Graph", "storage", "prunePaths"], args: [pruneOptions] },
     ]);
   });
 

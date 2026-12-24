@@ -60,9 +60,10 @@ export default async function deploy({ service, wait, log, equal, run }: DeployC
 `DeployContext` is the artifact's whole runtime: service calls, waits, logs,
 secrets, image resolution and private-registry login, one-shot job containers
 (`job`), generic namespaced JSON package state (`state`), backup/restore
-metadata (`backup`), the next scheduled run (`schedule`), `equal`, the run
-identity, `packageDir`, and asset access (`readAsset`, `readTextAsset`,
-`listAssets`, resolved against the package root so bundling never moves them).
+metadata (`backup`), the next scheduled run (`schedule`), host storage usage
+and pruning (`storage`), `equal`, the run identity, `packageDir`, and asset
+access (`readAsset`, `readTextAsset`, `listAssets`, resolved against the
+package root so bundling never moves them).
 
 Rules enforced by both the CLI and the controller:
 
@@ -112,6 +113,14 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_UPDATE_DISABLED` | `false` | Disable controller self-update and registry release checks (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) |
 | `DEPLOYER_UPDATE_CHECK_INTERVAL_MS` | `300000` | Cache lifetime for successful GitHub Container Registry release-tag checks (5 minutes) |
 | `DEPLOYER_UPDATE_HEALTH_TIMEOUT_MS` | `120000` | How long the detached update helper waits for a replacement controller to become Docker-healthy before rolling back (2 minutes) |
+| `DEPLOYER_LOG_MAX_SIZE` | `10485760` (`10m`) | Default max size per Docker `json-file` log for managed Swarm services, jobs and deploy runs; plain bytes or `b`/`k`/`m`/`g` suffix (case-insensitive, base 1024) |
+| `DEPLOYER_LOG_MAX_FILES` | `3` | Default number of rotated Docker `json-file` logs kept for managed services, jobs and deploy runs |
+| `DEPLOYER_RUN_RETENTION_COUNT` | `100` | Minimum number of newest deploy runs always kept (must be >= 1) |
+| `DEPLOYER_RUN_RETENTION_DAYS` | `30` | Runs must also be older than this many days before retention can delete them (must be >= 1) |
+| `DEPLOYER_REPO_HISTORY_COUNT` | `100` | Number of newest first-parent deploy history commits preserved by compaction (must be >= 1) |
+| `DEPLOYER_IMAGE_PRUNE_AGE_DAYS` | `7` | Unused images newer than this many days are never pruned (must be >= 1) |
+| `DEPLOYER_MAINTENANCE_INTERVAL_MS` | `21600000` | Delay between idle disk-maintenance passes (6 hours) |
+| `DEPLOYER_STORAGE_ROOTS` | `/src/data` | Comma-separated absolute host paths `ctx.storage` may measure/prune (normalized and deduped; paths must be equal to or below a root, pruning must be strictly below a root) |
 
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
 controller and in run containers: the controller hands Swarm bind mounts of
@@ -264,11 +273,12 @@ curl -fsS -X POST http://127.0.0.1:8787/api/graph/PublicGraph.redeploy.last \
 The response is the raw JSON result (`secrets.backup` returns the canonical
 pretty-printed backup text as a JSON string). Validation/client errors and
 malformed args/JSON (including a redeploy with no deploy history, an invalid
-run id, invalid backup metadata or an invalid schedule) are
-`400 {"error":"…"}`, update conflicts (active deploy, update already running
-or already up to date) are `409 {"error":"…"}`, unknown
-services/secrets/runs/backup state are `404 {"error":"…"}`, and unexpected
-failures are `500 {"error":"internal server error"}`. Responses keep
+run id, invalid backup metadata or an invalid schedule, invalid storage
+paths/volumes) are `400 {"error":"…"}`, update conflicts (active deploy,
+update already running or already up to date) and in-use volume removal are
+`409 {"error":"…"}`, unknown services/secrets/runs/backup state or volumes are
+`404 {"error":"…"}`, and unexpected failures are
+`500 {"error":"internal server error"}`. Responses keep
 `cache-control: no-store`.
 
 | Path | Behavior |
@@ -292,6 +302,9 @@ failures are `500 {"error":"internal server error"}`. Responses keep
 | `schedule.clear()` | Clear the persisted next scheduled run and return `{ nextRun: null }`. |
 | `updates.status()` | Current controller version, cached highest published release of the trusted controller repository, whether an update is available, availability/disabled reason, last registry check error, and persisted `idle`/`updating`/`succeeded`/`failed` state with versions, timestamps, error and `rolledBack`. |
 | `updates.start()` | Validate the latest exact release tag again, refuse with `409` while a deploy/redeploy is active or an update is already running, persist `updating` and launch the detached helper on the current controller image. Returns the `updating` status; accepts no image reference. |
+| `storage.status()` | Disk `{ totalBytes, usedBytes, freeBytes }` for the controller root filesystem, recursive `controllerDataBytes` under `DEPLOYER_DATA_DIR`, `volumeCount`, `unusedVolumeCount` (both from one Docker volume snapshot), and effective controller `defaults` (`logMaxSizeBytes`, `logMaxFiles`, run/repo/image retention, `storageRoots`). |
+| `volumes.list()` | All Docker volumes sorted by name as `{ name, driver, createdAt, inUse, usedBy }`; references come from all containers (including stopped) and current/previous Swarm service specs, labelled `container:<name>` / `service:<name>`. Fails closed when Docker/Swarm cannot be listed. |
+| `volumes.remove(name)` | Remove one named volume without `force`; unknown names return `404`, invalid names `400`, and volumes referenced by any container/service return `409`. Never uses force and re-checks usage on a fresh snapshot first. |
 
 **Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
 controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
@@ -302,8 +315,9 @@ or update live services), delete services, read persisted deploy logs (which
 may contain deployment output or sensitive information and are stored under
 `DEPLOYER_DATA_DIR/runs`), view/change secrets, `secrets.backup` returns
 plaintext secret values, it can record backup metadata, clear the next
-scheduled run, and start a validated controller self-update that replaces the
-managed controller container. The mutation-only `POST`/`405` transport rules
+scheduled run, remove unused Docker volumes, inspect storage usage, and start a
+validated controller self-update that replaces the managed controller
+container. The mutation-only `POST`/`405` transport rules
 prevent GET requests from changing state, but they are not authentication. The
 existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
 and are unchanged. Keep the controller on loopback/host-only access and let the
@@ -403,19 +417,103 @@ run starts and no-history redeploys do not create run records.
 On startup the controller marks any still-`running` records from a previous
 process as `failed`, preserves their existing logs, and appends an interruption
 line. The same stale-record repair happens when a running record is read outside
-an active process. Existing run directories are never deleted or rewritten
-except for their status metadata, and the controller does not prune old runs.
-Logs may contain deployment output or sensitive values; protect the data
-directory and `/api/graph/*` accordingly.
+an active process. Existing run directories are never rewritten except for
+their status metadata.
+
+A maintenance pass runs at startup and periodically while the controller is
+idle (see [Disk maintenance](#disk-maintenance)). Run retention deletes a run
+only when it is both beyond the newest `DEPLOYER_RUN_RETENTION_COUNT` runs and
+older than `DEPLOYER_RUN_RETENTION_DAYS` (the exact age boundary is kept);
+active runs are never removed and corrupt run directories are ignored.
+
+Docker logs for managed Swarm services, `ctx.job.run` containers and deploy run
+containers use the `json-file` driver with bounded rotation (`DEPLOYER_LOG_MAX_SIZE`
+and `DEPLOYER_LOG_MAX_FILES`, default 10 MiB x 3 files). Deploy code can override
+per-service values through `ServiceConfig.logging`. `scripts/bootstrap-server.sh`
+also applies the same log options to the controller container and persists both
+settings in `/etc/deployer/controller.env`. Logs may contain deployment output
+or sensitive values; protect the data directory and `/api/graph/*` accordingly.
+
+## Disk maintenance
+
+A small maintenance runner runs at controller startup after recovery and then
+every `DEPLOYER_MAINTENANCE_INTERVAL_MS` (default 6 hours), but only when no
+apply, redeploy or controller update is in progress:
+
+- **Deploy runs**: prunes old finished runs as described under
+  [Deploy run history](#deploy-run-history).
+- **Deploy repository history**: `git` history is compacted to the newest
+  `DEPLOYER_REPO_HISTORY_COUNT` first-parent commits, preserving the latest
+  commits' trees and messages, updating `HEAD`, leaving the worktree intact,
+  expiring reflogs and running `gc`. Compaction changes commit SHAs (parents are
+  rewritten) and is a no-op when history is at or below the limit; it only runs
+  when no deploy/redeploy is active.
+- **Unused Docker images**: old images are removed without force, preferring
+  per-tag removals before ID removal. Images referenced by any container (including
+  stopped ones), any Swarm service's current or previous spec, the runner image,
+  the managed controller container/current controller image, or explicitly
+  protected references are never removed; images newer than
+  `DEPLOYER_IMAGE_PRUNE_AGE_DAYS` (default 7 days) are skipped. Failures are
+  logged and collected, never fatal, and protection queries fail safe by
+  removing nothing if Docker cannot be queried.
+
+## Storage toolkit
+
+Deploy packages can inspect and prune host storage through `ctx.storage`
+(`Graph.storage` internally). Allowed host paths are configured with
+`DEPLOYER_STORAGE_ROOTS` (comma-separated absolute paths, default `/src/data`);
+requests outside those roots, traversal/NUL/non-normalized paths and unknown
+fields are rejected with `StorageValidationError` before any Docker call.
+
+```ts
+const usage = await ctx.storage.usage({
+  paths: ["/src/data/uploads"], // optional, equal to or below an allowed root
+  volumes: ["pgdata"], // optional Docker volume names
+});
+// { disk: { totalBytes, usedBytes, freeBytes }, paths: StoragePathUsage[], volumes: StorageVolumeUsage[] }
+
+const pruned = await ctx.storage.prunePaths({
+  path: "/src/data/uploads/tmp", // strictly below a root; never the root itself
+  maxAgeDays: 7, // optional integer >= 1
+  keepNewest: 3, // optional integer >= 0
+  dryRun: true, // optional, default false
+});
+// { path, dryRun, removedCount, keptCount, reclaimedBytes, removed, truncated }
+```
+
+At least one of `maxAgeDays` or `keepNewest` is required. Pruning lists only
+direct children of the validated path, sizes each recursively without following
+symlink directories, sorts newest-first (mtime desc, name asc), always keeps the
+newest `keepNewest` entries, and deletes remaining entries only when `maxAgeDays`
+is omitted or their mtime is older than the cutoff. A missing path returns an
+empty result. Removed entries are capped at 100 with `truncated: true`; the
+newest-first order means dry runs report the same candidates.
+
+Host paths are measured by a bounded one-shot helper container from
+`DEPLOYER_RUNNER_IMAGE` (User `0:0`, `NetworkMode: none`, host `/` mounted at
+`/host` read-only for usage and read-write for prune, bounded json-file log
+configuration via the controller logging defaults), because the controller
+cannot see `/src/data` directly; the helper is always removed afterwards. Disk
+usage uses `statfs` on the controller root; `controllerDataBytes` sums apparent
+bytes under `DEPLOYER_DATA_DIR` without following symlinks. Volume usage and
+removal come from one Docker snapshot; removal is always `force: false`,
+rejects volumes referenced by any container (including stopped) or current or
+previous Swarm service spec, and fails closed if containers/services cannot be
+listed. The public management endpoints are `storage.status`, `volumes.list`
+and `volumes.remove` (mutations via `POST`, errors `400`/`404`/`409` as above).
 
 ## Services
 
 `ServiceConfig` maps directly onto Swarm: `image`, `replicas`, `command`
 (`ContainerSpec.Args`), `env`, `ports`, `labels`, `networks`, `mounts`,
-`healthcheck`, `restart`, `update`, `rollback` and `stopGracePeriodMs`.
-Durations are expressed in milliseconds (`*Ms`); the controller converts them
-to Swarm nanoseconds and absorbs Docker's defaults when inspecting, so `equal()`
-does not report spurious differences.
+`healthcheck`, `restart`, `update`, `rollback`, `stopGracePeriodMs` and
+`logging`. Durations are expressed in milliseconds (`*Ms`); the controller
+converts them to Swarm nanoseconds and absorbs Docker's defaults when inspecting,
+so `equal()` does not report spurious differences. Every managed service gets a
+`json-file` log driver (`TaskTemplate.LogDriver`) with the controller default
+rotation; `logging.maxSizeBytes` (1024..1 GiB) and `logging.maxFiles` (1..100)
+override it per service. Values matching the effective controller default are
+omitted from inspected configs and compare equal to an absent `logging` field.
 
 Direct `mounts` with `type: "bind"` are host paths and must be absolute and
 normalized (for example `/src/data/app`). Before creating or updating a service,
@@ -1127,7 +1225,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.10.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.11.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1226,7 +1324,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.10.0 && git push origin v0.10.0
+git tag v0.11.0 && git push origin v0.11.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1234,8 +1332,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.10.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.10.0 --help
+npm view @dldc/deployer-cli@0.11.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.11.0 --help
 npm audit signatures
 ```
 
@@ -1253,7 +1351,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.10.0` for both packages with provenance.
+`0.11.0` for both packages with provenance.
 
 ## Design
 

@@ -23,6 +23,10 @@ import type {
   StateEntry,
   StateEntryWire,
   StateValue,
+  StoragePruneOptions,
+  StoragePruneResult,
+  StorageUsage,
+  StorageUsageRequest,
   WaitServiceOptions,
 } from "@dldc/deployer-sdk";
 import { equal } from "./internal/equal.ts";
@@ -164,6 +168,12 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
       async clearNextRun(): Promise<void> {
         await options.call<null>(["Graph", "schedule", "clearNextRun"], []);
       },
+    },
+    storage: {
+      usage: (request?: StorageUsageRequest) =>
+        options.call<StorageUsage>(["Graph", "storage", "usage"], [request ?? {}]),
+      prunePaths: (pruneOptions: StoragePruneOptions) =>
+        options.call<StoragePruneResult>(["Graph", "storage", "prunePaths"], [pruneOptions]),
     },
     equal,
     readAsset: (path) => readFile(resolveAsset(packageDir, path)),

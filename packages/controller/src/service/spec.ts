@@ -30,6 +30,14 @@ import {
   nsToMs,
 } from "./defaults.ts";
 import { serviceFilesDirectory, serviceFileHostName, type ServiceFileMount } from "./files.ts";
+import {
+  effectiveServiceLogging,
+  fromSwarmLogDriver,
+  resolveLoggingDefaults,
+  toSwarmLogDriver,
+  validateServiceLogging,
+  type LoggingDefaults,
+} from "./logging.ts";
 
 /**
  * Labels under this prefix are deployer metadata. They are written by the
@@ -53,6 +61,8 @@ export interface SwarmSpecOptions {
    * network names. Used by `fromSwarm`; unknown targets are preserved as-is.
    */
   networkNames?: Readonly<Record<string, string>>;
+  /** Effective controller default log rotation for services without overrides. */
+  loggingDefaults?: Partial<LoggingDefaults>;
 }
 
 /**
@@ -102,7 +112,13 @@ export function toSwarm(config: ServiceConfig, options: SwarmSpecOptions = {}): 
     containerSpec.StopGracePeriod = msToNs(config.stopGracePeriodMs);
   }
 
-  const taskTemplate: ContainerTaskSpec = { ContainerSpec: containerSpec };
+  const loggingDefaults = resolveLoggingDefaults(options.loggingDefaults);
+  validateServiceLogging(config.logging);
+  const effectiveLogging = effectiveServiceLogging(config.logging, loggingDefaults);
+  const taskTemplate: ContainerTaskSpec = {
+    ContainerSpec: containerSpec,
+    LogDriver: toSwarmLogDriver(effectiveLogging),
+  };
 
   if (config.networks !== undefined && config.networks.length > 0) {
     taskTemplate.Networks = config.networks.map(toNetworkAttachment);
@@ -213,6 +229,12 @@ export function fromSwarm(spec: ServiceSpec, options: SwarmSpecOptions = {}): Se
     const restart = canonicalRestartPolicy(fromRestartPolicy(taskSpec.RestartPolicy));
     if (restart !== undefined) config.restart = restart;
   }
+
+  const logging = fromSwarmLogDriver(
+    taskSpec.LogDriver,
+    resolveLoggingDefaults(options.loggingDefaults),
+  );
+  if (logging !== undefined) config.logging = logging;
 
   if (spec.UpdateConfig !== undefined) {
     const update = fromSwarmUpdateConfig(spec.UpdateConfig);

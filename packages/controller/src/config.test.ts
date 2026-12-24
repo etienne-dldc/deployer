@@ -26,6 +26,14 @@ describe("loadConfig", () => {
       updateDisabled: false,
       updateCheckIntervalMs: 300_000,
       updateHealthTimeoutMs: 120_000,
+      logMaxSizeBytes: 10 * 1024 * 1024,
+      logMaxFiles: 3,
+      runRetentionCount: 100,
+      runRetentionDays: 30,
+      repoHistoryCount: 100,
+      imagePruneAgeDays: 7,
+      maintenanceIntervalMs: 21_600_000,
+      storageRoots: ["/src/data"],
     });
   });
 
@@ -118,5 +126,94 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_UPDATE_CHECK_INTERVAL_MS: "0" }),
     ).toThrow("Invalid DEPLOYER_UPDATE_CHECK_INTERVAL_MS");
+  });
+
+  it("parses log rotation sizes and limits", () => {
+    const defaults = loadConfig({ DEPLOYER_TOKEN: "secret" });
+    expect(defaults.logMaxSizeBytes).toBe(10 * 1024 * 1024);
+    expect(defaults.logMaxFiles).toBe(3);
+
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: "2k" }).logMaxSizeBytes,
+    ).toBe(2048);
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: "1.5M" }).logMaxSizeBytes,
+    ).toBe(1.5 * 1024 * 1024);
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: "512" }).logMaxSizeBytes,
+    ).toBe(512);
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: "1G" }).logMaxSizeBytes,
+    ).toBe(1024 * 1024 * 1024);
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: "10b" }).logMaxSizeBytes,
+    ).toBe(10);
+    expect(loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_FILES: "5" }).logMaxFiles).toBe(
+      5,
+    );
+
+    for (const invalid of ["0", "0m", "nope", "-1k", "1.2.3m", "10x"]) {
+      expect(() =>
+        loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_SIZE: invalid }),
+      ).toThrow("Invalid DEPLOYER_LOG_MAX_SIZE");
+    }
+    expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_LOG_MAX_FILES: "0" })).toThrow(
+      "Invalid DEPLOYER_LOG_MAX_FILES",
+    );
+  });
+
+  it("parses, normalizes and dedupes storage roots", () => {
+    expect(loadConfig({ DEPLOYER_TOKEN: "secret" }).storageRoots).toEqual(["/src/data"]);
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_STORAGE_ROOTS: " /src/data , /mnt/backups/ , /src/data/, /mnt/backups ",
+      }).storageRoots,
+    ).toEqual(["/src/data", "/mnt/backups"]);
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_STORAGE_ROOTS: "/src/data/app/..",
+      }).storageRoots,
+    ).toEqual(["/src/data"]);
+
+    for (const invalid of ["/src/data,", ",/src/data", "/src/data,,/mnt", "relative/path"]) {
+      expect(() =>
+        loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_STORAGE_ROOTS: invalid }),
+      ).toThrow("DEPLOYER_STORAGE_ROOTS");
+    }
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_STORAGE_ROOTS: "/src/data\0bad" }),
+    ).toThrow("DEPLOYER_STORAGE_ROOTS");
+    // Blank env values fall back to the default rather than rejecting.
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_STORAGE_ROOTS: "  " }).storageRoots,
+    ).toEqual(["/src/data"]);
+  });
+
+  it("reads retention, history compaction, image prune and maintenance settings", () => {
+    const configured = loadConfig({
+      DEPLOYER_TOKEN: "secret",
+      DEPLOYER_RUN_RETENTION_COUNT: "50",
+      DEPLOYER_RUN_RETENTION_DAYS: "14",
+      DEPLOYER_REPO_HISTORY_COUNT: "25",
+      DEPLOYER_IMAGE_PRUNE_AGE_DAYS: "9",
+      DEPLOYER_MAINTENANCE_INTERVAL_MS: "60000",
+    });
+    expect(configured.runRetentionCount).toBe(50);
+    expect(configured.runRetentionDays).toBe(14);
+    expect(configured.repoHistoryCount).toBe(25);
+    expect(configured.imagePruneAgeDays).toBe(9);
+    expect(configured.maintenanceIntervalMs).toBe(60_000);
+
+    for (const name of [
+      "DEPLOYER_RUN_RETENTION_COUNT",
+      "DEPLOYER_RUN_RETENTION_DAYS",
+      "DEPLOYER_REPO_HISTORY_COUNT",
+      "DEPLOYER_IMAGE_PRUNE_AGE_DAYS",
+      "DEPLOYER_MAINTENANCE_INTERVAL_MS",
+    ]) {
+      expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", [name]: "0" })).toThrow(name);
+    }
   });
 });

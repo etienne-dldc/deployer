@@ -4,11 +4,44 @@ import type { DockerAuthStore } from "./auth.ts";
 export interface ImageManager {
   /** Pull the ref and return its immutable form (`repo@sha256:…`). */
   resolve(ref: string): Promise<string>;
+  /** Prune old unused images without ever throwing on individual failures. */
+  pruneUnused(options?: PruneUnusedImagesOptions): Promise<PruneUnusedImagesResult>;
 }
 
 export interface ImageManagerOptions {
   /** Registry credentials forwarded to Docker when pulling images. */
   dockerAuth?: DockerAuthStore;
+  /** Runner image that must always be protected from pruning. */
+  runnerImage?: string;
+  /** Managed controller container whose current image is protected. */
+  controllerContainer?: string;
+  /** Optional explicit controller image reference to protect. */
+  controllerImage?: string;
+}
+
+export interface PruneUnusedImagesOptions {
+  /** Images younger than this many days are skipped. Defaults to 7. */
+  maxAgeDays?: number;
+  /** Alias for maxAgeDays. */
+  ageDays?: number;
+  /** Reference time for age checks; defaults to now. */
+  now?: Date | number | string;
+  /** Additional image references that must be protected. */
+  protectedImages?: readonly string[];
+  runnerImage?: string;
+  controllerContainer?: string;
+  controllerImage?: string;
+  /** Failure log sink; defaults to console.error. */
+  log?: (message: string) => void;
+}
+
+export interface PruneUnusedImagesResult {
+  scanned: number;
+  removed: number;
+  protected: number;
+  skippedRecent: number;
+  failed: number;
+  errors: string[];
 }
 
 interface ParsedReference {
@@ -29,6 +62,18 @@ export function createImageManager(
   options: ImageManagerOptions = {},
 ): ImageManager {
   return {
+    pruneUnused(pruneOptions = {}) {
+      return pruneUnusedImages(docker, {
+        ...(options.runnerImage === undefined ? {} : { runnerImage: options.runnerImage }),
+        ...(options.controllerContainer === undefined
+          ? {}
+          : { controllerContainer: options.controllerContainer }),
+        ...(options.controllerImage === undefined
+          ? {}
+          : { controllerImage: options.controllerImage }),
+        ...pruneOptions,
+      });
+    },
     async resolve(ref) {
       const parsed = parseImageReference(ref);
       const auth = options.dockerAuth?.authForImage(ref);
@@ -43,6 +88,286 @@ export function createImageManager(
       return `${parsed.repo}@${digest}`;
     },
   };
+}
+
+/**
+ * Remove old unused images while protecting anything referenced by a container
+ * (including stopped ones), any current or previous Swarm service spec, the
+ * runner image and the managed controller image. Individual removal failures
+ * are collected and logged, never thrown.
+ */
+export async function pruneUnusedImages(
+  docker: Docker,
+  options: PruneUnusedImagesOptions = {},
+): Promise<PruneUnusedImagesResult> {
+  const result: PruneUnusedImagesResult = {
+    scanned: 0,
+    removed: 0,
+    protected: 0,
+    skippedRecent: 0,
+    failed: 0,
+    errors: [],
+  };
+  const log = options.log ?? ((message: string) => console.error(message));
+  const maxAgeDays = options.maxAgeDays ?? options.ageDays ?? 7;
+  if (!Number.isInteger(maxAgeDays) || maxAgeDays < 1) {
+    throw new Error("prune maxAgeDays must be a positive integer");
+  }
+  const nowMs = resolvePruneNowMs(options.now);
+  const cutoffMs = nowMs - maxAgeDays * 24 * 60 * 60 * 1000;
+
+  const protectedRefs: string[] = [];
+  const recordError = (message: string): void => {
+    result.errors.push(message);
+    log(message);
+  };
+
+  // Fail safe: without complete container/service protection data, remove nothing.
+  let containers: Docker.ContainerInfo[];
+  try {
+    containers = await docker.listContainers({ all: true });
+  } catch (error) {
+    result.failed += 1;
+    recordError(`prune images: cannot list containers: ${errorMessage(error)}`);
+    return result;
+  }
+  for (const container of containers) {
+    if (typeof container.ImageID === "string" && container.ImageID !== "") {
+      protectedRefs.push(container.ImageID);
+    }
+    if (typeof container.Image === "string" && container.Image !== "") {
+      protectedRefs.push(container.Image);
+    }
+  }
+
+  let services: Docker.Service[];
+  try {
+    services = await docker.listServices();
+  } catch (error) {
+    result.failed += 1;
+    recordError(`prune images: cannot list services: ${errorMessage(error)}`);
+    return result;
+  }
+  for (const service of services) {
+    for (const spec of [service.Spec, service.PreviousSpec]) {
+      const taskTemplate = spec?.TaskTemplate;
+      const containerSpec =
+        taskTemplate && "ContainerSpec" in taskTemplate ? taskTemplate.ContainerSpec : undefined;
+      const image = containerSpec?.Image;
+      if (typeof image === "string" && image !== "") protectedRefs.push(image);
+    }
+  }
+
+  if (options.runnerImage !== undefined && options.runnerImage !== "") {
+    protectedRefs.push(options.runnerImage);
+  }
+  if (options.controllerImage !== undefined && options.controllerImage !== "") {
+    protectedRefs.push(options.controllerImage);
+  }
+  if (options.protectedImages !== undefined) {
+    protectedRefs.push(...options.protectedImages);
+  }
+  if (
+    options.controllerContainer !== undefined &&
+    options.controllerContainer !== "" &&
+    typeof docker.getContainer === "function"
+  ) {
+    try {
+      const info = await docker.getContainer(options.controllerContainer).inspect();
+      if (typeof info.Config?.Image === "string" && info.Config.Image !== "") {
+        protectedRefs.push(info.Config.Image);
+      }
+      if (typeof info.Image === "string" && info.Image !== "") {
+        protectedRefs.push(info.Image);
+      }
+    } catch (error) {
+      if (!isImageNotFound(error)) {
+        recordError(
+          `prune images: cannot inspect controller container ${JSON.stringify(options.controllerContainer)}: ${errorMessage(error)}`,
+        );
+      }
+    }
+  }
+
+  let images: Docker.ImageInfo[];
+  try {
+    images = await docker.listImages();
+  } catch (error) {
+    result.failed += 1;
+    recordError(`prune images: cannot list images: ${errorMessage(error)}`);
+    return result;
+  }
+  result.scanned = images.length;
+
+  const protectedAliases = expandImageReferences(protectedRefs);
+  for (const image of images) {
+    const aliases = imageAliases(image);
+    if (isImageProtected(image, aliases, protectedAliases)) {
+      result.protected += 1;
+      continue;
+    }
+
+    const created = image.Created;
+    if (typeof created !== "number" || !Number.isFinite(created)) {
+      result.skippedRecent += 1;
+      continue;
+    }
+    const createdMs = created > 1e12 ? created : created * 1000;
+    if (createdMs > cutoffMs) {
+      result.skippedRecent += 1;
+      continue;
+    }
+
+    const attempt = await removeImageSafely(docker, image);
+    for (const error of attempt.errors) {
+      recordError(`prune images: ${error}`);
+    }
+    if (attempt.removed) {
+      result.removed += 1;
+    } else {
+      result.failed += 1;
+    }
+  }
+
+  return result;
+}
+
+async function removeImageSafely(
+  docker: Docker,
+  image: Docker.ImageInfo,
+): Promise<{ removed: boolean; errors: string[] }> {
+  const errors: string[] = [];
+  let succeeded = false;
+  let gone = false;
+  const tags = (image.RepoTags ?? []).filter(
+    (tag): tag is string => typeof tag === "string" && tag !== "" && tag !== "<none>:<none>",
+  );
+
+  // Prefer tag removals first: Docker refuses to remove a multi-tagged image by
+  // ID without force, while removing tags one by one is safe and never forced.
+  for (const tag of tags) {
+    try {
+      await docker.getImage(tag).remove({ force: false });
+      succeeded = true;
+    } catch (error) {
+      if (isImageNotFound(error)) {
+        succeeded = true;
+        gone = true;
+      } else {
+        errors.push(`remove image ${tag}: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  if (!gone && typeof image.Id === "string" && image.Id !== "") {
+    try {
+      await docker.getImage(image.Id).remove({ force: false });
+      succeeded = true;
+    } catch (error) {
+      if (isImageNotFound(error)) {
+        succeeded = true;
+      } else {
+        errors.push(`remove image ${image.Id}: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  return { removed: succeeded, errors };
+}
+
+function imageAliases(image: Docker.ImageInfo): Set<string> {
+  const aliases = new Set<string>();
+  if (typeof image.Id === "string" && image.Id !== "") {
+    aliases.add(image.Id);
+    aliases.add(stripShaPrefix(image.Id));
+  }
+  for (const tag of image.RepoTags ?? []) {
+    if (tag === "" || tag === "<none>:<none>") continue;
+    for (const alias of expandImageReferences([tag])) aliases.add(alias);
+  }
+  for (const digest of image.RepoDigests ?? []) {
+    for (const alias of expandImageReferences([digest])) aliases.add(alias);
+  }
+  return aliases;
+}
+
+function isImageProtected(
+  image: Docker.ImageInfo,
+  aliases: Set<string>,
+  protectedAliases: Set<string>,
+): boolean {
+  for (const alias of aliases) {
+    if (protectedAliases.has(alias)) return true;
+  }
+  if (typeof image.Id !== "string" || image.Id === "") return false;
+  const imageId = stripShaPrefix(image.Id);
+  for (const reference of protectedAliases) {
+    const candidate = stripShaPrefix(reference);
+    if (candidate.length < 12 || !/^[0-9a-f]+$/i.test(candidate)) continue;
+    if (imageId.toLowerCase().startsWith(candidate.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function expandImageReferences(refs: readonly string[]): Set<string> {
+  const expanded = new Set<string>();
+  for (const ref of refs) {
+    if (typeof ref !== "string") continue;
+    const raw = ref.trim();
+    if (raw === "") continue;
+    expanded.add(raw);
+    expanded.add(stripShaPrefix(raw));
+    const at = raw.indexOf("@");
+    const name = at === -1 ? raw : raw.slice(0, at);
+    const digest = at === -1 ? undefined : raw.slice(at + 1);
+    const { repo, tag } = splitRepositoryTagWithDefault(name);
+    if (digest !== undefined) {
+      expanded.add(`${repo}@${digest}`);
+      for (const repoAlias of dockerHubAliases(repo)) {
+        expanded.add(`${repoAlias}@${digest}`);
+      }
+    } else {
+      expanded.add(`${repo}:${tag}`);
+      expanded.add(repo);
+      for (const repoAlias of dockerHubAliases(repo)) {
+        expanded.add(`${repoAlias}:${tag}`);
+        expanded.add(repoAlias);
+      }
+    }
+  }
+  return expanded;
+}
+
+function splitRepositoryTagWithDefault(name: string): { repo: string; tag: string } {
+  const lastSlash = name.lastIndexOf("/");
+  const lastColon = name.lastIndexOf(":");
+  if (lastColon > lastSlash) {
+    const repo = name.slice(0, lastColon);
+    const tag = name.slice(lastColon + 1);
+    if (repo !== "" && tag !== "") return { repo, tag };
+  }
+  return { repo: name, tag: "latest" };
+}
+
+function stripShaPrefix(value: string): string {
+  return value.startsWith("sha256:") ? value.slice("sha256:".length) : value;
+}
+
+function isImageNotFound(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const dockerError = error as { statusCode?: number; message?: string; reason?: string };
+  if (dockerError.statusCode === 404) return true;
+  return /\bnot found\b|\bno such image\b/i.test(dockerError.message ?? dockerError.reason ?? "");
+}
+
+function resolvePruneNowMs(now: Date | number | string | undefined): number {
+  if (now === undefined) return Date.now();
+  const value =
+    now instanceof Date ? now.getTime() : typeof now === "number" ? now : Date.parse(now);
+  if (!Number.isFinite(value)) {
+    throw new Error("prune now must be a valid date");
+  }
+  return value;
 }
 
 /** Pull an image with the given Docker auth and wait for the pull stream to finish. */

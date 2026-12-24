@@ -14,6 +14,14 @@ import type {
   ServiceConfig,
   ServiceState,
   ServiceVersion,
+  StorageDiskUsage,
+  StoragePathUsage,
+  StoragePruneEntry,
+  StoragePruneOptions,
+  StoragePruneResult,
+  StorageUsage,
+  StorageUsageRequest,
+  StorageVolumeUsage,
   WaitServiceOptions,
 } from "@dldc/deployer-api";
 
@@ -29,6 +37,14 @@ export type {
   SecretDeclaration,
   SecretType,
   ServiceBackupState,
+  StorageDiskUsage,
+  StoragePathUsage,
+  StoragePruneEntry,
+  StoragePruneOptions,
+  StoragePruneResult,
+  StorageUsage,
+  StorageUsageRequest,
+  StorageVolumeUsage,
 };
 
 /** Run log sink. Lines are streamed into the apply result. */
@@ -199,6 +215,21 @@ export interface DeployScheduleApi {
 }
 
 /**
+ * Host storage inspection and cleanup.
+ *
+ * Paths are restricted to the configured storage roots (`DEPLOYER_STORAGE_ROOTS`,
+ * default `/src/data`); the controller measures them through a one-shot helper
+ * container because it cannot see host paths directly. Pruning only removes
+ * direct children strictly below a root and never deletes a root itself.
+ */
+export interface DeployStorageApi {
+  /** Controller disk usage plus recursive size of allowed host paths and Docker volumes. */
+  usage(request?: StorageUsageRequest): Promise<StorageUsage>;
+  /** Prune old direct children of an allowed path (dry run supported). */
+  prunePaths(options: StoragePruneOptions): Promise<StoragePruneResult>;
+}
+
+/**
  * What a deploy package receives when it runs.
  *
  * The context is the artifact's whole runtime: it is created by the runner
@@ -222,6 +253,7 @@ export interface DeployContext {
   readonly state: DeployStateApi;
   readonly backup: DeployBackupApi;
   readonly schedule: DeployScheduleApi;
+  readonly storage: DeployStorageApi;
   /** Compare a desired config with `inspect().config`, ignoring map ordering. */
   equal(a: unknown, b: unknown): boolean;
   /** Read a file from the package. Rejects paths outside it. */

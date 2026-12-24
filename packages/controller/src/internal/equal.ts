@@ -14,6 +14,7 @@ import {
   canonicalStopGracePeriodMs,
   canonicalUpdateConfig,
 } from "../service/defaults.ts";
+import { canonicalServiceLogging, DEFAULT_LOGGING } from "../service/logging.ts";
 
 /**
  * Compare a desired `ServiceConfig` with `inspect().config`.
@@ -49,8 +50,17 @@ export function equal(a: unknown, b: unknown): boolean {
     isDeepStrictEqual(canonicalUpdateConfig(a.update), canonicalUpdateConfig(b.update)) &&
     isDeepStrictEqual(canonicalUpdateConfig(a.rollback), canonicalUpdateConfig(b.rollback)) &&
     canonicalStopGracePeriodMs(a.stopGracePeriodMs) ===
-      canonicalStopGracePeriodMs(b.stopGracePeriodMs)
+      canonicalStopGracePeriodMs(b.stopGracePeriodMs) &&
+    isDeepStrictEqual(canonicalLogging(a.logging), canonicalLogging(b.logging))
   );
+}
+
+function canonicalLogging(logging: ServiceConfig["logging"]): ServiceConfig["logging"] {
+  try {
+    return canonicalServiceLogging(logging, DEFAULT_LOGGING);
+  } catch {
+    return logging;
+  }
 }
 
 function isServiceConfig(value: unknown): value is ServiceConfig {

@@ -23,9 +23,11 @@ import {
   listServiceSummaries,
   removeService,
   ServiceNotFoundError,
+  type PublicStorageApi,
   type ServicesApi,
   type UpdatesApi,
 } from "./public-graph.ts";
+import { StorageValidationError, VolumeInUseError, VolumeNotFoundError } from "./storage/errors.ts";
 import { UpdateConflictError, UpdateLaunchError, UpdateUnavailableError } from "./update/errors.ts";
 import { ScheduleStore, ScheduleValidationError } from "./schedule/store.ts";
 import { isPlainRecord } from "./secrets/declarations.ts";
@@ -53,6 +55,7 @@ export function createApp(
   backups: BackupStore = new BackupStore(config.rootDir),
   schedule: ScheduleStore = new ScheduleStore(config.rootDir),
   updates?: UpdatesApi,
+  storage?: PublicStorageApi,
 ): Hono {
   const app = new Hono();
 
@@ -91,6 +94,7 @@ export function createApp(
         schedule,
         undefined,
         updates,
+        storage,
       ).engine;
     }
     return publicEngine;
@@ -317,18 +321,20 @@ export function createApp(
       error instanceof NoDeployHistoryError ||
       error instanceof InvalidDeployRunIdError ||
       error instanceof UpdateUnavailableError ||
-      error instanceof UpdateLaunchError
+      error instanceof UpdateLaunchError ||
+      error instanceof StorageValidationError
     ) {
       return context.json({ error: error.message }, 400);
     }
-    if (error instanceof UpdateConflictError) {
+    if (error instanceof UpdateConflictError || error instanceof VolumeInUseError) {
       return context.json({ error: error.message }, 409);
     }
     if (
       error instanceof SecretNotFoundError ||
       error instanceof ServiceNotFoundError ||
       error instanceof DeployRunNotFoundError ||
-      error instanceof BackupNotFoundError
+      error instanceof BackupNotFoundError ||
+      error instanceof VolumeNotFoundError
     ) {
       return context.json({ error: error.message }, 404);
     }
@@ -350,6 +356,7 @@ export function createServer(
   backups: BackupStore = new BackupStore(config.rootDir),
   schedule: ScheduleStore = new ScheduleStore(config.rootDir),
   updates?: UpdatesApi,
+  storage?: PublicStorageApi,
 ): Server {
   // createAdaptorServer uses node:http by default; the cast narrows away the
   // optional http2/https variants in its return type.
@@ -365,6 +372,7 @@ export function createServer(
       backups,
       schedule,
       updates,
+      storage,
     ).fetch,
   }) as Server;
 }
@@ -451,18 +459,20 @@ function mapGraphFailure(error: unknown): GraphFailure {
     error instanceof InvalidDeployRunIdError ||
     error instanceof UpdateUnavailableError ||
     error instanceof UpdateLaunchError ||
+    error instanceof StorageValidationError ||
     GraphClientErreur.has(error)
   ) {
     return { status: 400, message: errorMessage(error) };
   }
-  if (error instanceof UpdateConflictError) {
+  if (error instanceof UpdateConflictError || error instanceof VolumeInUseError) {
     return { status: 409, message: errorMessage(error) };
   }
   if (
     error instanceof SecretNotFoundError ||
     error instanceof ServiceNotFoundError ||
     error instanceof DeployRunNotFoundError ||
-    error instanceof BackupNotFoundError
+    error instanceof BackupNotFoundError ||
+    error instanceof VolumeNotFoundError
   ) {
     return { status: 404, message: errorMessage(error) };
   }

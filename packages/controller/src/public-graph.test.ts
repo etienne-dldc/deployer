@@ -4,7 +4,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PublicDeployResult, PublicUpdateStatus } from "@dldc/deployer-api";
+import type {
+  PublicDeployResult,
+  PublicStorageStatus,
+  PublicUpdateStatus,
+  PublicVolume,
+} from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
 import type { Config } from "./config.ts";
 import { BackupStore } from "./backup/store.ts";
@@ -14,9 +19,12 @@ import { ScheduleStore } from "./schedule/store.ts";
 import {
   createPublicGraphEngine,
   type PublicRedeployHandler,
+  type PublicStorageApi,
   type ServicesApi,
   type UpdatesApi,
 } from "./public-graph.ts";
+import { VolumeInUseError, VolumeNotFoundError } from "./storage/errors.ts";
+import { validateVolumeName } from "./storage/host-paths.ts";
 import type { ApplyHandler } from "./server.ts";
 import { createServer } from "./server.ts";
 import { SecretsStore } from "./secrets/store.ts";
@@ -58,6 +66,14 @@ function configFor(directory: string): Config {
     updateDisabled: false,
     updateCheckIntervalMs: 300_000,
     updateHealthTimeoutMs: 120_000,
+    logMaxSizeBytes: 10 * 1024 * 1024,
+    logMaxFiles: 3,
+    runRetentionCount: 100,
+    runRetentionDays: 30,
+    repoHistoryCount: 100,
+    imagePruneAgeDays: 7,
+    maintenanceIntervalMs: 21_600_000,
+    storageRoots: ["/src/data"],
   };
 }
 
@@ -80,6 +96,44 @@ function fakeServices(initial: ServiceState[] = []) {
   return { api, services, removed };
 }
 
+function fakeStorage(initial: PublicVolume[] = []) {
+  const volumes = new Map(initial.map((volume) => [volume.name, volume]));
+  const removed: string[] = [];
+  const statusResult: PublicStorageStatus = {
+    disk: { totalBytes: 1000, usedBytes: 400, freeBytes: 500 },
+    controllerDataBytes: 123,
+    volumeCount: initial.length,
+    unusedVolumeCount: initial.filter((volume) => !volume.inUse).length,
+    defaults: {
+      logMaxSizeBytes: 10 * 1024 * 1024,
+      logMaxFiles: 3,
+      runRetentionCount: 100,
+      runRetentionDays: 30,
+      repoHistoryCount: 100,
+      imagePruneAgeDays: 7,
+      storageRoots: ["/src/data"],
+    },
+  };
+  const api: PublicStorageApi = {
+    status: async () => statusResult,
+    listVolumes: async () => [...volumes.values()],
+    removeVolume: async (name) => {
+      validateVolumeName(name);
+      const volume = volumes.get(name);
+      if (volume === undefined) {
+        throw new VolumeNotFoundError(name);
+      }
+      if (volume.inUse) {
+        throw new VolumeInUseError(name, volume.usedBy);
+      }
+      volumes.delete(name);
+      removed.push(name);
+      return { name, deleted: true };
+    },
+  };
+  return { api, statusResult, volumes, removed };
+}
+
 async function startGraphServer(
   options: {
     services?: ServiceState[];
@@ -89,6 +143,7 @@ async function startGraphServer(
     redeploy?: PublicRedeployHandler;
     startRedeploy?: () => Promise<{ runId: string }>;
     updates?: UpdatesApi;
+    storage?: PublicStorageApi;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
@@ -122,6 +177,7 @@ async function startGraphServer(
     schedule,
     options.startRedeploy,
     options.updates,
+    options.storage,
   );
   const server = createServer(
     config,
@@ -134,6 +190,7 @@ async function startGraphServer(
     backups,
     schedule,
     options.updates,
+    options.storage,
   );
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
@@ -909,6 +966,73 @@ describe("/api/graph/* web transport", () => {
       ["nope", [{ name: "A", value: "x" }]],
     );
     expect(unknownGroup.status).toBe(404);
+  });
+
+  it("serves storage status and volume listing/removal with typed errors", async () => {
+    const fake = fakeStorage([
+      {
+        name: "pgdata",
+        driver: "local",
+        createdAt: "2026-01-01T00:00:00Z",
+        inUse: true,
+        usedBy: ["container:postgres"],
+      },
+      {
+        name: "scratch",
+        driver: "local",
+        createdAt: null,
+        inUse: false,
+        usedBy: [],
+      },
+    ]);
+    const { baseUrl } = await startGraphServer({ storage: fake.api });
+
+    const status = await graphQuery(baseUrl, ["PublicGraph", "storage", "status"]);
+    expect(status.status).toBe(200);
+    expect(status.headers.get("cache-control")).toBe("no-store");
+    expect(status.body).toEqual(fake.statusResult);
+
+    const listed = await graphQuery(baseUrl, ["PublicGraph", "volumes", "list"]);
+    expect(listed.status).toBe(200);
+    expect(listed.body).toEqual([
+      {
+        name: "pgdata",
+        driver: "local",
+        createdAt: "2026-01-01T00:00:00Z",
+        inUse: true,
+        usedBy: ["container:postgres"],
+      },
+      {
+        name: "scratch",
+        driver: "local",
+        createdAt: null,
+        inUse: false,
+        usedBy: [],
+      },
+    ]);
+
+    const removed = await graphMutation(baseUrl, ["PublicGraph", "volumes", "remove"], ["scratch"]);
+    expect(removed.status).toBe(200);
+    expect(removed.body).toEqual({ name: "scratch", deleted: true });
+    expect(fake.removed).toEqual(["scratch"]);
+
+    const invalid = await graphMutation(
+      baseUrl,
+      ["PublicGraph", "volumes", "remove"],
+      ["../escape"],
+    );
+    expect(invalid.status).toBe(400);
+    expect(invalid.body).toMatchObject({ error: expect.stringMatching(/volume name/) });
+
+    const missing = await graphMutation(baseUrl, ["PublicGraph", "volumes", "remove"], ["ghost"]);
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'volume "ghost" not found' });
+
+    const inUse = await graphMutation(baseUrl, ["PublicGraph", "volumes", "remove"], ["pgdata"]);
+    expect(inUse.status).toBe(409);
+    expect(inUse.body).toEqual({
+      error: 'volume "pgdata" is in use by container:postgres',
+    });
   });
 
   it("returns 500 for unexpected provider failures", async () => {
