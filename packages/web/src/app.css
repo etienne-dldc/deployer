@@ -18,6 +18,10 @@ body {
   display: block;
 }
 
+.app-nav[hidden] {
+  display: none;
+}
+
 .app-nav a[aria-current="page"] {
   color: var(--color-text-primary);
   font-weight: 700;

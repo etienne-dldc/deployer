@@ -60,8 +60,13 @@ export async function replaceControllerContainer(options: ReplaceControllerOptio
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
 
-  const oldContainer = docker.getContainer(containerName);
-  const oldInfo = await oldContainer.inspect();
+  const inspectedContainer = docker.getContainer(containerName);
+  const oldInfo = await inspectedContainer.inspect();
+  // Docker container handles resolve the name/ID they were created with on
+  // every request. Re-resolve the old container by its immutable ID so rename,
+  // removal and rollback can never target the replacement created under the
+  // original name.
+  const oldContainer = docker.getContainer(oldInfo.Id);
   const snapshot = snapshotOldContainer(oldInfo, containerName);
   const previousName = options.previousContainerName ?? `${containerName}-previous`;
 

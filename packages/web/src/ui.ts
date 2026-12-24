@@ -34,6 +34,8 @@ export const styles = stylex.create({
     zIndex: 10,
   },
   headerInner: {
+    boxSizing: "border-box",
+    inlineSize: "100%",
     maxInlineSize: "1100px",
     marginInline: "auto",
     paddingBlock: "var(--spacing-3)",
@@ -43,6 +45,11 @@ export const styles = stylex.create({
     justifyContent: "space-between",
     gap: "var(--spacing-4)",
     flexWrap: "wrap",
+    "@media (max-width: 779px)": {
+      gap: "var(--spacing-2)",
+      paddingBlock: "var(--spacing-2)",
+      paddingInline: "var(--spacing-3)",
+    },
   },
   brand: {
     display: "inline-flex",
@@ -66,6 +73,19 @@ export const styles = stylex.create({
     fontSize: "0.875rem",
     fontWeight: 700,
   },
+  nav: {
+    display: "block",
+    "@media (max-width: 779px)": {
+      flexBasis: "100%",
+      inlineSize: "100%",
+      minInlineSize: 0,
+      maxBlockSize: "calc(100dvh - 4rem)",
+      overflowY: "auto",
+      overscrollBehavior: "contain",
+      paddingBlockStart: "var(--spacing-2)",
+      borderBlockStart: "1px solid var(--color-border)",
+    },
+  },
   navList: {
     display: "flex",
     alignItems: "center",
@@ -74,6 +94,12 @@ export const styles = stylex.create({
     margin: 0,
     padding: 0,
     flexWrap: "wrap",
+    "@media (max-width: 779px)": {
+      flexDirection: "column",
+      alignItems: "stretch",
+      gap: "0.15rem",
+      flexWrap: "nowrap",
+    },
   },
   navLink: {
     display: "inline-flex",
@@ -88,6 +114,48 @@ export const styles = stylex.create({
       backgroundColor: "var(--color-background-muted)",
       color: "var(--color-text-primary)",
     },
+    "@media (max-width: 779px)": {
+      boxSizing: "border-box",
+      inlineSize: "100%",
+      minBlockSize: "2.75rem",
+      paddingBlock: "var(--spacing-2)",
+      paddingInline: "var(--spacing-3)",
+      fontSize: "var(--font-size-base)",
+      overflowWrap: "anywhere",
+    },
+  },
+  menuToggle: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    inlineSize: "2.75rem",
+    blockSize: "2.75rem",
+    padding: 0,
+    borderWidth: 1,
+    borderStyle: "solid",
+    borderColor: "var(--color-border-control)",
+    borderRadius: "var(--radius-element)",
+    backgroundColor: "var(--color-background-surface)",
+    color: "var(--color-text-primary)",
+    fontFamily: "inherit",
+    cursor: "pointer",
+    ":hover": {
+      backgroundColor: "var(--color-background-muted)",
+    },
+    ":focus-visible": {
+      outline: "3px solid var(--color-accent)",
+      outlineOffset: 2,
+    },
+  },
+  menuToggleOpen: {
+    borderColor: "var(--color-border-emphasized)",
+    backgroundColor: "var(--color-background-muted)",
+  },
+  menuIcon: {
+    display: "inline-flex",
+    inlineSize: "1.25rem",
+    blockSize: "1.25rem",
   },
   main: {
     flex: 1,
