@@ -60,6 +60,57 @@ export function formatRunTimestamp(value: string | null): string {
   }).format(date);
 }
 
+export function formatRunClockTime(value: string | null): string {
+  if (value === null) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(date);
+}
+
+function localDayNumber(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+/** Stable local-date key used to group runs by their start day. */
+export function runDayKey(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return `${String(date.getFullYear())}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate(),
+  ).padStart(2, "0")}`;
+}
+
+/** Local-day heading for a run: Today, Yesterday, or the formatted date. */
+export function formatRunDayLabel(value: string, now: Date = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const dayDelta = Math.round((localDayNumber(now) - localDayNumber(date)) / 86_400_000);
+  if (dayDelta === 0) return "Today";
+  if (dayDelta === 1) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date);
+}
+
+/** Compact duration for a finished run; null while running or for invalid dates. */
+export function formatRunDuration(startedAt: string, finishedAt: string | null): string | null {
+  if (finishedAt === null) return null;
+  const start = new Date(startedAt).getTime();
+  const end = new Date(finishedAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const elapsed = end - start;
+  if (elapsed < 1_000) return `${String(elapsed)}ms`;
+  const totalSeconds = Math.round(elapsed / 1_000);
+  if (totalSeconds < 60) return `${String(Number((elapsed / 1_000).toFixed(1)))}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60)
+    return seconds === 0 ? `${String(minutes)}m` : `${String(minutes)}m ${String(seconds)}s`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return remainingMinutes === 0
+    ? `${String(hours)}h`
+    : `${String(hours)}h ${String(remainingMinutes)}m`;
+}
+
 export function summarizeNextRun(nextRun: PublicScheduledRun): string {
   const parts: string[] = [];
   if (nextRun.reason !== undefined) parts.push(nextRun.reason);

@@ -8,8 +8,12 @@ import {
   expectedValueHint,
   filterSecrets,
   filterServices,
+  formatRunClockTime,
+  formatRunDayLabel,
+  formatRunDuration,
   formatRunTimestamp,
   matchesQuery,
+  runDayKey,
   parseSecretKey,
   pluralize,
   secretStatusLabel,
@@ -219,5 +223,39 @@ describe("format helpers", () => {
     expect(formatted).not.toBe("—");
     expect(formatted).not.toMatch(/Invalid/);
     expect(formatted).toContain("2026");
+  });
+
+  it("formats compact run times, local day groups and durations", () => {
+    expect(formatRunClockTime(null)).toBe("—");
+    expect(formatRunClockTime("not-a-date")).toBe("not-a-date");
+    expect(formatRunClockTime("2026-01-02T03:04:05.000Z")).not.toMatch(/Invalid/);
+
+    const now = new Date(2026, 2, 10, 15, 30);
+    const today = new Date(2026, 2, 10, 9, 0).toISOString();
+    const yesterday = new Date(2026, 2, 9, 23, 45).toISOString();
+    const earlier = new Date(2026, 1, 1, 12, 0).toISOString();
+    expect(runDayKey(today)).toBe("2026-03-10");
+    expect(runDayKey(yesterday)).toBe("2026-03-09");
+    expect(runDayKey("not-a-date")).toBe("not-a-date");
+    expect(formatRunDayLabel(today, now)).toBe("Today");
+    expect(formatRunDayLabel(yesterday, now)).toBe("Yesterday");
+    expect(formatRunDayLabel(earlier, now)).not.toBe("Today");
+    expect(formatRunDayLabel(earlier, now)).not.toBe("Yesterday");
+    expect(formatRunDayLabel(earlier, now)).toContain("2026");
+    expect(formatRunDayLabel("not-a-date", now)).toBe("not-a-date");
+
+    expect(formatRunDuration(today, null)).toBeNull();
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 9, 0, 0, 450).toISOString())).toBe(
+      "450ms",
+    );
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 9, 0, 1, 500).toISOString())).toBe(
+      "1.5s",
+    );
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 9, 0, 2).toISOString())).toBe("2s");
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 9, 1, 5).toISOString())).toBe("1m 5s");
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 10, 0, 0).toISOString())).toBe("1h");
+    expect(formatRunDuration(today, new Date(2026, 2, 10, 10, 1, 0).toISOString())).toBe("1h 1m");
+    expect(formatRunDuration(today, new Date(2026, 2, 9, 12, 0).toISOString())).toBeNull();
+    expect(formatRunDuration(today, "not-a-date")).toBeNull();
   });
 });

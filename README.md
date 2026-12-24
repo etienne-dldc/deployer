@@ -146,17 +146,29 @@ refreshes the reported version, and shows the persisted success, failure or
 rollback outcome with a manual **Refresh** action. See
 [Controller self-update](#controller-self-update).
 
-The **Deploys** page lists persisted apply and redeploy runs newest first with
-status, kind, short commit, start/finish times, and any declared next run.
-Selecting a run opens its full log in a scrollable viewer; while any run is
-active, the list and selected detail poll every few seconds so status and logs
-update live, then stop polling once idle. A **Next scheduled run** card shows the
-persisted `schedule.json` value with a confirm-guarded **Clear scheduled run**
-action; when the time arrives the controller claims the due schedule and
-redeploys the last stored package. The page includes loading, empty, error, and
-retry states. Deploy logs are stored under
-`DEPLOYER_DATA_DIR/runs` and may contain sensitive deployment output, so treat
-access to the page and API accordingly.
+The **Deploys** page shows persisted apply and redeploy runs newest first in a
+day-grouped list (Today, Yesterday, or the local date) with status, kind, short
+commit, start time/duration, and a live accent for active runs. Above the main
+content, a compact **Next scheduled run** strip shows the persisted
+`schedule.json` value with a confirm-guarded **Clear** action; when the time
+arrives the controller claims the due schedule and redeploys the last stored
+package. On wide screens the page is a split console: the run list stays on the
+left while the focused run log panel stays on the right, with status, kind and
+commit badges, metadata (run id, commit, start/finish times, next run), a log
+caption and a full-height independently scrolling log viewer. Opening `/deploys`
+auto-selects the first running run, else the newest run, without changing the
+URL; clicking a run navigates to `/deploys/$runId`. On narrow screens
+`/deploys` shows only the run list, and tapping a run drills down to
+`/deploys/$runId`, which shows a back link to Runs, the focused log metadata and
+a large internal-scrolling log viewer (the schedule strip and run list are
+hidden there). Back navigation works through both the link and browser history,
+and deep links such as the redirect after Overview's **Redeploy last package**
+land directly on the focused log screen. While any run is active, the list and
+focused detail poll every two seconds so status and logs update live, then stop
+polling once idle; on the narrow run-list screen no full log detail is fetched
+until a run is opened. The page includes loading, empty, error, and retry
+states. Deploy logs are stored under `DEPLOYER_DATA_DIR/runs` and may contain
+sensitive deployment output, so treat access to the page and API accordingly.
 
 The **Backups** page lists controller-recorded per-service backup/restore
 metadata (last timestamp, label, reference, metadata entries, and recording run)
@@ -603,8 +615,9 @@ required to schedule again. Only one controller should own a given
 
 Both require `authorization: Bearer $DEPLOYER_TOKEN`. The `PublicGraph`
 equivalents are `schedule.get` and `schedule.clear`. The **Deploys** page in the
-web app shows the current next run (with a confirm-guarded **Clear scheduled
-run** action) and each run's declared `nextRun`.
+web app shows the current next run in its compact schedule strip (with a
+confirm-guarded **Clear** action) and each run's declared `nextRun` in the
+focused log panel metadata.
 
 ### Controller self-update
 
@@ -1114,7 +1127,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.9.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.10.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1213,7 +1226,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.9.0 && git push origin v0.9.0
+git tag v0.10.0 && git push origin v0.10.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1221,8 +1234,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.9.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.9.0 --help
+npm view @dldc/deployer-cli@0.10.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.10.0 --help
 npm audit signatures
 ```
 
@@ -1240,7 +1253,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.9.0` for both packages with provenance.
+`0.10.0` for both packages with provenance.
 
 ## Design
 
