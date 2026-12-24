@@ -21,6 +21,9 @@ import type {
   StoragePruneResult,
   StorageUsage,
   StorageUsageRequest,
+  StorageVolumeEntry,
+  StorageVolumeEntryType,
+  StorageVolumeInspection,
   StorageVolumeUsage,
   WaitServiceOptions,
 } from "@dldc/deployer-api";
@@ -44,6 +47,9 @@ export type {
   StoragePruneResult,
   StorageUsage,
   StorageUsageRequest,
+  StorageVolumeEntry,
+  StorageVolumeEntryType,
+  StorageVolumeInspection,
   StorageVolumeUsage,
 };
 
@@ -227,6 +233,13 @@ export interface DeployStorageApi {
   usage(request?: StorageUsageRequest): Promise<StorageUsage>;
   /** Prune old direct children of an allowed path (dry run supported). */
   prunePaths(options: StoragePruneOptions): Promise<StoragePruneResult>;
+  /**
+   * Inspect one Docker volume read-only: metadata, in-use references, total
+   * bytes and direct children with recursive sizes (no symlink following).
+   * Top-level entries are capped at 100, scanning at 10,000 entries, depth at
+   * 32 and the helper times out after 60s; `truncated` flags partial sizes.
+   */
+  inspectVolume(name: string): Promise<StorageVolumeInspection>;
 }
 
 /**

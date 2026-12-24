@@ -41,6 +41,7 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.updates.start).toBeDefined();
     expect(graph.PublicGraph.storage.status).toBeDefined();
     expect(graph.PublicGraph.volumes.list).toBeDefined();
+    expect(graph.PublicGraph.volumes.inspect).toBeDefined();
     expect(graph.PublicGraph.volumes.remove).toBeDefined();
 
     const kindOf = (path: string[]) =>
@@ -69,6 +70,7 @@ describe("PublicGraph", () => {
     expect(kindOf(["updates", "start"])).toBe("mutation");
     expect(kindOf(["storage", "status"])).toBe("query");
     expect(kindOf(["volumes", "list"])).toBe("query");
+    expect(kindOf(["volumes", "inspect"])).toBe("query");
     expect(kindOf(["volumes", "remove"])).toBe("mutation");
 
     const api = extractApi(graph, ["PublicGraph"]);
@@ -130,9 +132,10 @@ describe("PublicGraph", () => {
     const volumes = api.entries[0]?.children.find((child) => child.name === "volumes");
     expect(volumes?.kind).toBe("namespace");
     if (volumes?.kind === "namespace") {
-      expect(volumes.children.map((child) => child.name)).toEqual(["list", "remove"]);
+      expect(volumes.children.map((child) => child.name)).toEqual(["list", "inspect", "remove"]);
     }
     expect(api.types.map((type) => type.name)).toContain("PublicStorageStatus");
     expect(api.types.map((type) => type.name)).toContain("PublicVolume");
+    expect(api.types.map((type) => type.name)).toContain("PublicVolumeInspection");
   });
 });

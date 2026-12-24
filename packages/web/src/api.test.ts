@@ -138,6 +138,29 @@ describe("executeQuery / executeMutation", () => {
     });
   });
 
+  it("queries volume inspection through the public graph", async () => {
+    const inspection = {
+      name: "scratch",
+      driver: "local",
+      createdAt: null,
+      labels: [],
+      inUse: false,
+      usedBy: [],
+      totalBytes: 5,
+      entries: [{ name: "a.txt", type: "file", bytes: 5, modifiedAt: null }],
+      truncated: false,
+    } as const;
+    const mock = mockFetch(() => jsonResponse(inspection));
+
+    await expect(executeQuery(graph.PublicGraph.volumes.inspect("scratch"))).resolves.toEqual(
+      inspection,
+    );
+    const request = mock.requests[0]!;
+    expect(request.url.pathname).toBe("/api/graph/PublicGraph.volumes.inspect");
+    expect(request.url.search).toBe("?(scratch)");
+    expect(request.init?.method).toBe("GET");
+  });
+
   it("sends deploy list and deploy log query paths with JsonURL args", async () => {
     const summaries = [
       {

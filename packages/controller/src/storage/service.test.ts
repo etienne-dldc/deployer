@@ -8,12 +8,17 @@ import type {
   StoragePruneOptions,
   StoragePruneResult,
   StorageUsageRequest,
+  StorageVolumeEntry,
   StorageVolumeUsage,
 } from "@dldc/deployer-sdk";
-import { StorageValidationError } from "./errors.ts";
-import type { StorageHelperExecutor, StorageHelperPruneRequest } from "./helper.ts";
+import { StorageValidationError, VolumeNotFoundError } from "./errors.ts";
+import type {
+  StorageHelperExecutor,
+  StorageHelperPruneRequest,
+  StorageHelperVolumeInspectResult,
+} from "./helper.ts";
 import { createStorageService } from "./service.ts";
-import type { VolumeManager, VolumeRecord } from "./volumes.ts";
+import type { VolumeInspectionMetadata, VolumeManager, VolumeRecord } from "./volumes.ts";
 
 const directories: string[] = [];
 const NOW = new Date("2026-01-10T12:00:00.000Z");
@@ -33,11 +38,17 @@ afterEach(async () => {
 class FakeHelper implements StorageHelperExecutor {
   readonly usageCalls: string[][] = [];
   readonly pruneCalls: StorageHelperPruneRequest[] = [];
+  readonly inspectCalls: string[] = [];
   pruneResult: Omit<StoragePruneResult, "path" | "dryRun"> = {
     removedCount: 0,
     keptCount: 0,
     reclaimedBytes: 0,
     removed: [],
+    truncated: false,
+  };
+  inspectResult: StorageHelperVolumeInspectResult = {
+    totalBytes: 0,
+    entries: [],
     truncated: false,
   };
 
@@ -57,14 +68,21 @@ class FakeHelper implements StorageHelperExecutor {
     this.pruneCalls.push(request);
     return this.pruneResult;
   }
+
+  async inspectVolume(name: string): Promise<StorageHelperVolumeInspectResult> {
+    this.inspectCalls.push(name);
+    return this.inspectResult;
+  }
 }
 
 class FakeVolumes implements VolumeManager {
   readonly usageCalls: string[][] = [];
   readonly listCalls: number[] = [];
+  readonly inspectCalls: string[] = [];
   readonly removeCalls: string[] = [];
   records: VolumeRecord[] = [];
   listError: Error | undefined;
+  inspectLabels: Record<string, Array<{ name: string; value: string }>> = {};
 
   async listVolumes(): Promise<VolumeRecord[]> {
     this.listCalls.push(1);
@@ -82,6 +100,20 @@ class FakeVolumes implements VolumeManager {
       inUse: false,
       usedBy: [],
     }));
+  }
+
+  async inspectVolume(name: string): Promise<VolumeInspectionMetadata> {
+    this.inspectCalls.push(name);
+    const record = this.records.find((entry) => entry.name === name);
+    if (record === undefined) throw new VolumeNotFoundError(name);
+    return {
+      name: record.name,
+      driver: record.driver,
+      createdAt: record.createdAt,
+      labels: this.inspectLabels[name] ?? [],
+      inUse: record.inUse,
+      usedBy: [...record.usedBy],
+    };
   }
 
   async removeVolume(name: string) {
@@ -362,6 +394,58 @@ describe("StorageService public status and volumes", () => {
 
     await expect(service.removeVolume("b")).resolves.toEqual({ name: "b", deleted: true });
     expect(volumes.removeCalls).toEqual(["b"]);
+  });
+
+  it("inspects volume metadata and contents, validating before any call", async () => {
+    const root = await tempDirectory();
+    const { service, helper, volumes } = serviceFor(root);
+    volumes.records = [
+      {
+        name: "scratch",
+        exists: true,
+        driver: "local",
+        createdAt: "2026-01-01T00:00:00Z",
+        inUse: false,
+        usedBy: [],
+      },
+    ];
+    volumes.inspectLabels = {
+      scratch: [
+        { name: "app", value: "demo" },
+        { name: "tier", value: "cache" },
+      ],
+    };
+    const entries: StorageVolumeEntry[] = [
+      { name: "a.txt", type: "file", bytes: 12, modifiedAt: "2026-01-02T00:00:00.000Z" },
+      { name: "dir", type: "directory", bytes: 0, modifiedAt: null },
+    ];
+    helper.inspectResult = { totalBytes: 12, entries, truncated: true };
+
+    await expect(service.inspectVolume("scratch")).resolves.toEqual({
+      name: "scratch",
+      driver: "local",
+      createdAt: "2026-01-01T00:00:00Z",
+      labels: [
+        { name: "app", value: "demo" },
+        { name: "tier", value: "cache" },
+      ],
+      inUse: false,
+      usedBy: [],
+      totalBytes: 12,
+      entries,
+      truncated: true,
+    });
+    expect(volumes.inspectCalls).toEqual(["scratch"]);
+    expect(helper.inspectCalls).toEqual(["scratch"]);
+
+    await expect(service.inspectVolume("missing")).rejects.toThrow(VolumeNotFoundError);
+    expect(helper.inspectCalls).toEqual(["scratch"]);
+
+    for (const invalid of ["", "../escape", "a/b", "bad name", "a\0b"]) {
+      await expect(service.inspectVolume(invalid)).rejects.toThrow(StorageValidationError);
+    }
+    expect(volumes.inspectCalls).toEqual(["scratch", "missing"]);
+    expect(helper.inspectCalls).toEqual(["scratch"]);
   });
 
   it("propagates status errors", async () => {

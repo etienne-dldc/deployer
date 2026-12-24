@@ -118,6 +118,7 @@ export const queryKeys = {
   updates: ["updates"] as const,
   storage: ["storage"] as const,
   volumes: ["volumes"] as const,
+  volumeInspection: (name: string) => ["volumes", "inspect", name] as const,
 };
 
 export const servicesListQueryOptions = queryOptions({
@@ -166,5 +167,12 @@ export const volumesListQueryOptions = queryOptions({
   queryKey: queryKeys.volumes,
   queryFn: ({ signal }) => executeQuery(graph.PublicGraph.volumes.list(), { signal }),
 });
+
+export function volumeInspectionQueryOptions(name: string) {
+  return queryOptions({
+    queryKey: queryKeys.volumeInspection(name),
+    queryFn: ({ signal }) => executeQuery(graph.PublicGraph.volumes.inspect(name), { signal }),
+  });
+}
 
 export const publicGraph = graph.PublicGraph;

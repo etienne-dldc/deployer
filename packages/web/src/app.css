@@ -18,8 +18,10 @@ body {
   display: block;
 }
 
+/* StyleX emits display rules with :not(#\#) specificity boosters, so the
+   hidden state must use !important to keep the closed mobile nav hidden. */
 .app-nav[hidden] {
-  display: none;
+  display: none !important;
 }
 
 .app-nav a[aria-current="page"] {

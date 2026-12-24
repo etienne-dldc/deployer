@@ -1,7 +1,13 @@
 import type Docker from "dockerode";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { StoragePathUsage, StoragePruneEntry } from "@dldc/deployer-sdk";
+import type {
+  StoragePathUsage,
+  StoragePruneEntry,
+  StorageVolumeEntry,
+  StorageVolumeEntryType,
+} from "@dldc/deployer-sdk";
+import { validateVolumeName } from "./host-paths.ts";
 import { MultiplexedDecoder } from "../docker/output.ts";
 import {
   containerLogConfig,
@@ -13,6 +19,10 @@ export const STORAGE_HELPER_RESULT_MARKER = "DEPLOYER_STORAGE_RESULT:";
 export const DEFAULT_STORAGE_HELPER_TIMEOUT_MS = 60_000;
 export const MAX_STORAGE_HELPER_OUTPUT_BYTES = 4 * 1024 * 1024;
 export const STORAGE_HELPER_CONTAINER_PREFIX = "deployer-storage-";
+export const VOLUME_INSPECT_MOUNT_PATH = "/volume";
+export const MAX_VOLUME_INSPECT_ENTRIES = 100;
+export const MAX_VOLUME_INSPECT_SCAN_ENTRIES = 10_000;
+export const MAX_VOLUME_INSPECT_DEPTH = 32;
 
 export interface StorageHelperPruneRequest {
   path: string;
@@ -30,10 +40,17 @@ export interface StorageHelperPruneResult {
   truncated: boolean;
 }
 
+export interface StorageHelperVolumeInspectResult {
+  totalBytes: number;
+  entries: StorageVolumeEntry[];
+  truncated: boolean;
+}
+
 /** Injectable host-path helper used by tests without Docker. */
 export interface StorageHelperExecutor {
   usage(paths: readonly string[]): Promise<StoragePathUsage[]>;
   prune(options: StorageHelperPruneRequest): Promise<StorageHelperPruneResult>;
+  inspectVolume(name: string): Promise<StorageHelperVolumeInspectResult>;
 }
 
 export interface StorageHelperOptions {
@@ -248,10 +265,120 @@ async function runPrune() {
   };
 }
 
+function clampInt(value, fallback, maximum) {
+  if (!Number.isInteger(value) || value < 1) return fallback;
+  return Math.min(value, maximum);
+}
+
+function volumeEntryType(stat) {
+  if (stat.isSymbolicLink()) return "symlink";
+  if (stat.isDirectory()) return "directory";
+  if (stat.isFile()) return "file";
+  return "other";
+}
+
+async function runVolumeInspect() {
+  const resolved = toHostPath("/");
+  let rootStat;
+  try {
+    rootStat = await fs.lstat(resolved.target);
+  } catch (error) {
+    if (isMissing(error)) {
+      return { mode: "volume-inspect", totalBytes: 0, entries: [], truncated: false };
+    }
+    throw error;
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error("volume root is not a directory");
+  }
+  const maxEntries = clampInt(payload.maxEntries, 100, 200);
+  const maxScanEntries = clampInt(payload.maxScanEntries, 10000, 50000);
+  const maxDepth = clampInt(payload.maxDepth, 32, 128);
+  let scanned = 0;
+  let truncated = false;
+
+  function consumeScan() {
+    if (scanned >= maxScanEntries) {
+      truncated = true;
+      return false;
+    }
+    scanned += 1;
+    return true;
+  }
+
+  async function measureDirectory(target, depth) {
+    if (depth > maxDepth) {
+      truncated = true;
+      return 0;
+    }
+    let names;
+    try {
+      names = await fs.readdir(target);
+    } catch (error) {
+      if (isMissing(error)) return 0;
+      truncated = true;
+      return 0;
+    }
+    names.sort();
+    let total = 0;
+    for (const name of names) {
+      if (!consumeScan()) break;
+      const child = path.join(target, name);
+      let stat;
+      try {
+        stat = await fs.lstat(child);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        truncated = true;
+        continue;
+      }
+      if (stat.isDirectory()) {
+        total += await measureDirectory(child, depth + 1);
+      } else if (Number.isFinite(stat.size) && stat.size > 0) {
+        total += stat.size;
+      }
+    }
+    return total;
+  }
+
+  const rootEntries = await fs.readdir(resolved.target);
+  rootEntries.sort();
+  if (rootEntries.length > maxEntries) truncated = true;
+  const entries = [];
+  for (const name of rootEntries.slice(0, maxEntries)) {
+    const child = path.join(resolved.target, name);
+    let stat;
+    try {
+      stat = await fs.lstat(child);
+    } catch (error) {
+      if (isMissing(error)) continue;
+      truncated = true;
+      continue;
+    }
+    let bytes = 0;
+    if (stat.isDirectory()) {
+      bytes = await measureDirectory(child, 1);
+    } else if (Number.isFinite(stat.size) && stat.size > 0) {
+      bytes = stat.size;
+    }
+    entries.push({
+      name: name,
+      type: volumeEntryType(stat),
+      bytes: bytes,
+      modifiedAt: stat.mtime instanceof Date ? stat.mtime.toISOString() : null,
+    });
+  }
+  const totalBytes = entries.reduce(function sum(total, entry) {
+    return total + entry.bytes;
+  }, 0);
+  return { mode: "volume-inspect", totalBytes, entries, truncated };
+}
+
 async function main() {
   let result;
   if (mode === "usage") result = await runUsage();
   else if (mode === "prune") result = await runPrune();
+  else if (mode === "volume-inspect") result = await runVolumeInspect();
   else throw new Error("unknown storage helper mode: " + String(mode));
   process.stdout.write(MARKER + JSON.stringify(result) + "\n");
 }
@@ -275,20 +402,20 @@ export function createDockerStorageHelper(
   }
 
   async function run(
-    mode: "usage" | "prune",
+    mode: "usage" | "prune" | "volume-inspect",
     payload: Record<string, unknown>,
-    readOnlyHost: boolean,
+    mount: { hostPrefix: string; bind: string },
   ): Promise<unknown> {
     const payloadJson = JSON.stringify(payload);
     const container = await docker.createContainer({
       name: `${STORAGE_HELPER_CONTAINER_PREFIX}${randomUUID().slice(0, 8)}`,
       Image: options.runnerImage,
-      Cmd: ["node", "-e", STORAGE_HELPER_SCRIPT, "/host", mode, payloadJson],
+      Cmd: ["node", "-e", STORAGE_HELPER_SCRIPT, mount.hostPrefix, mode, payloadJson],
       User: "0:0",
       Tty: false,
       HostConfig: {
         NetworkMode: "none",
-        Binds: [`/:/host:${readOnlyHost ? "ro" : "rw"}`],
+        Binds: [mount.bind],
         LogConfig: containerLogConfig(loggingDefaults),
       },
     });
@@ -356,7 +483,11 @@ export function createDockerStorageHelper(
 
   return {
     async usage(paths) {
-      const raw = await run("usage", { paths: [...paths] }, true);
+      const raw = await run(
+        "usage",
+        { paths: [...paths] },
+        { hostPrefix: "/host", bind: "/:/host:ro" },
+      );
       return parseUsageHelperResult(raw, paths);
     },
     async prune(request) {
@@ -367,8 +498,24 @@ export function createDockerStorageHelper(
       };
       if (request.maxAgeDays !== undefined) payload.maxAgeDays = request.maxAgeDays;
       if (request.keepNewest !== undefined) payload.keepNewest = request.keepNewest;
-      const raw = await run("prune", payload, false);
+      const raw = await run("prune", payload, { hostPrefix: "/host", bind: "/:/host:rw" });
       return parsePruneHelperResult(raw);
+    },
+    async inspectVolume(name) {
+      const validated = validateVolumeName(name);
+      const raw = await run(
+        "volume-inspect",
+        {
+          maxEntries: MAX_VOLUME_INSPECT_ENTRIES,
+          maxScanEntries: MAX_VOLUME_INSPECT_SCAN_ENTRIES,
+          maxDepth: MAX_VOLUME_INSPECT_DEPTH,
+        },
+        {
+          hostPrefix: VOLUME_INSPECT_MOUNT_PATH,
+          bind: `${validated}:${VOLUME_INSPECT_MOUNT_PATH}:ro`,
+        },
+      );
+      return parseVolumeInspectHelperResult(raw);
     },
   };
 }
@@ -445,6 +592,40 @@ function parsePruneHelperResult(raw: unknown): StorageHelperPruneResult {
     };
   });
   return { removedCount, keptCount, reclaimedBytes, removed: entries, truncated };
+}
+
+function parseVolumeInspectHelperResult(raw: unknown): StorageHelperVolumeInspectResult {
+  if (!isRecord(raw) || raw.mode !== "volume-inspect" || !Array.isArray(raw.entries)) {
+    throw new Error("storage helper returned an invalid volume inspection result");
+  }
+  const totalBytes = raw.totalBytes;
+  const truncated = raw.truncated;
+  if (!isNonNegativeInteger(totalBytes) || typeof truncated !== "boolean") {
+    throw new Error("storage helper returned an invalid volume inspection result");
+  }
+  const entries: StorageVolumeEntry[] = raw.entries.map((entry) => {
+    if (
+      !isRecord(entry) ||
+      typeof entry.name !== "string" ||
+      entry.name === "" ||
+      !isVolumeEntryType(entry.type) ||
+      !isNonNegativeInteger(entry.bytes) ||
+      (entry.modifiedAt !== null && typeof entry.modifiedAt !== "string")
+    ) {
+      throw new Error("storage helper returned an invalid volume inspection entry");
+    }
+    return {
+      name: entry.name,
+      type: entry.type,
+      bytes: entry.bytes,
+      modifiedAt: entry.modifiedAt,
+    };
+  });
+  return { totalBytes, entries, truncated };
+}
+
+function isVolumeEntryType(value: unknown): value is StorageVolumeEntryType {
+  return value === "file" || value === "directory" || value === "symlink" || value === "other";
 }
 
 class BoundedOutput {

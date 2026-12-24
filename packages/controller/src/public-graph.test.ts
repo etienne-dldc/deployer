@@ -117,6 +117,31 @@ function fakeStorage(initial: PublicVolume[] = []) {
   const api: PublicStorageApi = {
     status: async () => statusResult,
     listVolumes: async () => [...volumes.values()],
+    inspectVolume: async (name) => {
+      validateVolumeName(name);
+      const volume = volumes.get(name);
+      if (volume === undefined) {
+        throw new VolumeNotFoundError(name);
+      }
+      return {
+        name: volume.name,
+        driver: volume.driver,
+        createdAt: volume.createdAt,
+        labels: [{ name: "com.example.owner", value: "test" }],
+        inUse: volume.inUse,
+        usedBy: [...volume.usedBy],
+        totalBytes: 17,
+        entries: [
+          {
+            name: "data.txt",
+            type: "file",
+            bytes: 17,
+            modifiedAt: "2026-01-02T03:04:05.000Z",
+          },
+        ],
+        truncated: false,
+      };
+    },
     removeVolume: async (name) => {
       validateVolumeName(name);
       const volume = volumes.get(name);
@@ -1010,6 +1035,56 @@ describe("/api/graph/* web transport", () => {
         usedBy: [],
       },
     ]);
+
+    const inspected = await graphQuery(baseUrl, ["PublicGraph", "volumes", "inspect"], ["scratch"]);
+    expect(inspected.status).toBe(200);
+    expect(inspected.headers.get("cache-control")).toBe("no-store");
+    expect(inspected.body).toEqual({
+      name: "scratch",
+      driver: "local",
+      createdAt: null,
+      labels: [{ name: "com.example.owner", value: "test" }],
+      inUse: false,
+      usedBy: [],
+      totalBytes: 17,
+      entries: [
+        {
+          name: "data.txt",
+          type: "file",
+          bytes: 17,
+          modifiedAt: "2026-01-02T03:04:05.000Z",
+        },
+      ],
+      truncated: false,
+    });
+
+    const inspectedInUse = await graphQuery(
+      baseUrl,
+      ["PublicGraph", "volumes", "inspect"],
+      ["pgdata"],
+    );
+    expect(inspectedInUse.status).toBe(200);
+    expect(inspectedInUse.body).toMatchObject({
+      name: "pgdata",
+      inUse: true,
+      usedBy: ["container:postgres"],
+    });
+
+    const inspectInvalid = await graphQuery(
+      baseUrl,
+      ["PublicGraph", "volumes", "inspect"],
+      ["../escape"],
+    );
+    expect(inspectInvalid.status).toBe(400);
+    expect(inspectInvalid.body).toMatchObject({ error: expect.stringMatching(/volume name/) });
+
+    const inspectMissing = await graphQuery(
+      baseUrl,
+      ["PublicGraph", "volumes", "inspect"],
+      ["ghost"],
+    );
+    expect(inspectMissing.status).toBe(404);
+    expect(inspectMissing.body).toEqual({ error: 'volume "ghost" not found' });
 
     const removed = await graphMutation(baseUrl, ["PublicGraph", "volumes", "remove"], ["scratch"]);
     expect(removed.status).toBe(200);

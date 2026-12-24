@@ -27,6 +27,7 @@ import type {
   StoragePruneResult,
   StorageUsage,
   StorageUsageRequest,
+  StorageVolumeInspection,
   WaitServiceOptions,
 } from "@dldc/deployer-sdk";
 import { equal } from "./internal/equal.ts";
@@ -174,6 +175,8 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
         options.call<StorageUsage>(["Graph", "storage", "usage"], [request ?? {}]),
       prunePaths: (pruneOptions: StoragePruneOptions) =>
         options.call<StoragePruneResult>(["Graph", "storage", "prunePaths"], [pruneOptions]),
+      inspectVolume: (name: string) =>
+        options.call<StorageVolumeInspection>(["Graph", "storage", "inspectVolume"], [name]),
     },
     equal,
     readAsset: (path) => readFile(resolveAsset(packageDir, path)),

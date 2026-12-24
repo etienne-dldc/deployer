@@ -8,6 +8,9 @@ import type Docker from "dockerode";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createDockerStorageHelper,
+  MAX_VOLUME_INSPECT_DEPTH,
+  MAX_VOLUME_INSPECT_ENTRIES,
+  MAX_VOLUME_INSPECT_SCAN_ENTRIES,
   STORAGE_HELPER_CONTAINER_PREFIX,
   STORAGE_HELPER_RESULT_MARKER,
   STORAGE_HELPER_SCRIPT,
@@ -32,7 +35,7 @@ afterEach(async () => {
 
 async function runScript(
   hostPrefix: string,
-  mode: "usage" | "prune",
+  mode: "usage" | "prune" | "volume-inspect",
   payload: Record<string, unknown>,
 ): Promise<any> {
   const { stdout } = await execFileAsync(
@@ -229,6 +232,105 @@ describe("storage helper script", () => {
     expect(result.removed).toHaveLength(100);
     expect(result.truncated).toBe(true);
   });
+  it("inspects volume entries recursively without following symlinks", async () => {
+    const host = await tempDirectory();
+    const volume = join(host, "volume");
+    const outside = join(host, "outside");
+    await mkdir(join(volume, "nested"), { recursive: true });
+    await mkdir(join(volume, "empty"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(volume, "a.txt"), "hello");
+    await writeFile(join(volume, "nested", "b.txt"), "world!");
+    await writeFile(join(outside, "huge.bin"), Buffer.alloc(50_000));
+    await symlink(outside, join(volume, "link"));
+    const mtime = new Date("2026-01-02T03:04:05.000Z");
+    await utimes(join(volume, "a.txt"), mtime, mtime);
+
+    const output = await runScript(volume, "volume-inspect", {});
+    expect(output.mode).toBe("volume-inspect");
+    expect(output.truncated).toBe(false);
+    expect(output.entries.map((entry: { name: string }) => entry.name)).toEqual([
+      "a.txt",
+      "empty",
+      "link",
+      "nested",
+    ]);
+    expect(output.entries).toEqual([
+      {
+        name: "a.txt",
+        type: "file",
+        bytes: 5,
+        modifiedAt: mtime.toISOString(),
+      },
+      {
+        name: "empty",
+        type: "directory",
+        bytes: 0,
+        modifiedAt: expect.any(String),
+      },
+      {
+        name: "link",
+        type: "symlink",
+        bytes: Buffer.byteLength(outside),
+        modifiedAt: expect.any(String),
+      },
+      {
+        name: "nested",
+        type: "directory",
+        bytes: 6,
+        modifiedAt: expect.any(String),
+      },
+    ]);
+    expect(output.totalBytes).toBe(5 + Buffer.byteLength(outside) + 6);
+    expect(output.totalBytes).toBeLessThan(50_000);
+  });
+
+  it("reports an empty volume without entries", async () => {
+    const host = await tempDirectory();
+    const volume = join(host, "volume");
+    await mkdir(volume, { recursive: true });
+    await expect(runScript(volume, "volume-inspect", {})).resolves.toEqual({
+      mode: "volume-inspect",
+      totalBytes: 0,
+      entries: [],
+      truncated: false,
+    });
+  });
+
+  it("caps top-level entries, scanned entries and recursion depth", async () => {
+    const host = await tempDirectory();
+    const volume = join(host, "volume");
+    await mkdir(join(volume, "many"), { recursive: true });
+    for (const name of ["a", "b", "c", "d"]) {
+      await writeFile(join(volume, name), "x");
+    }
+    for (const name of ["one", "two", "three", "four"]) {
+      await writeFile(join(volume, "many", name), "y");
+    }
+    await mkdir(join(volume, "deep", "one", "two", "three"), { recursive: true });
+    await writeFile(join(volume, "deep", "one", "two", "three", "leaf"), "zz");
+
+    const topCapped = await runScript(volume, "volume-inspect", { maxEntries: 2 });
+    expect(topCapped.entries.map((entry: { name: string }) => entry.name)).toEqual(["a", "b"]);
+    expect(topCapped.totalBytes).toBe(2);
+    expect(topCapped.truncated).toBe(true);
+
+    const scanCapped = await runScript(volume, "volume-inspect", {
+      maxEntries: 10,
+      maxScanEntries: 5,
+    });
+    const many = scanCapped.entries.find((entry: { name: string }) => entry.name === "many");
+    expect(many.bytes).toBe(1);
+    expect(scanCapped.truncated).toBe(true);
+
+    const depthCapped = await runScript(volume, "volume-inspect", {
+      maxEntries: 10,
+      maxDepth: 1,
+    });
+    const deep = depthCapped.entries.find((entry: { name: string }) => entry.name === "deep");
+    expect(deep.type).toBe("directory");
+    expect(depthCapped.truncated).toBe(true);
+  });
 });
 
 function frame(text: string, type: 1 | 2 = 1): Buffer {
@@ -367,6 +469,50 @@ describe("createDockerStorageHelper", () => {
       keepNewest: 2,
     });
     expect(fake.removed).toEqual([{ force: true }]);
+  });
+
+  it("inspects a volume with a read-only named mount and removes its container", async () => {
+    const inspection = {
+      mode: "volume-inspect",
+      totalBytes: 10,
+      entries: [
+        {
+          name: "data",
+          type: "directory",
+          bytes: 10,
+          modifiedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      truncated: false,
+    };
+    const fake = fakeDocker({
+      output: `${STORAGE_HELPER_RESULT_MARKER}${JSON.stringify(inspection)}\n`,
+    });
+    const helper = createDockerStorageHelper(fake.docker, {
+      runnerImage: "deployer-runner-base:test",
+    });
+
+    await expect(helper.inspectVolume("pgdata")).resolves.toEqual({
+      totalBytes: 10,
+      entries: inspection.entries,
+      truncated: false,
+    });
+    const create = fake.containerOptions;
+    expect(create?.Cmd?.[3]).toBe("/volume");
+    expect(create?.Cmd?.[4]).toBe("volume-inspect");
+    expect(JSON.parse(create?.Cmd?.[5] ?? "{}")).toEqual({
+      maxEntries: MAX_VOLUME_INSPECT_ENTRIES,
+      maxScanEntries: MAX_VOLUME_INSPECT_SCAN_ENTRIES,
+      maxDepth: MAX_VOLUME_INSPECT_DEPTH,
+    });
+    expect(create?.HostConfig).toMatchObject({
+      NetworkMode: "none",
+      Binds: ["pgdata:/volume:ro"],
+    });
+    expect(fake.removed).toEqual([{ force: true }]);
+
+    await expect(helper.inspectVolume("../escape")).rejects.toThrow(/volume name/);
+    expect(fake.creates).toHaveLength(1);
   });
 
   it("surfaces helper failures and still removes the container", async () => {

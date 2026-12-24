@@ -41,6 +41,9 @@ export type {
   StoragePruneResult,
   StorageUsage,
   StorageUsageRequest,
+  StorageVolumeEntry,
+  StorageVolumeEntryType,
+  StorageVolumeInspection,
   StorageVolumeUsage,
 } from "./context.ts";
 

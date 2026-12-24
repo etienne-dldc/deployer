@@ -8,6 +8,7 @@ import type {
   PublicSecretVariable,
   PublicSecretsView,
   PublicServiceSummary,
+  PublicVolumeEntryType,
 } from "@dldc/deployer-api";
 
 export function matchesQuery(
@@ -284,4 +285,30 @@ export function parseSecretKey(key: string): { group: string; name: string } | n
 
 export function backupFileName(): string {
   return "deployer-secrets-backup.json";
+}
+
+export function volumeEntryTypeLabel(type: PublicVolumeEntryType): string {
+  switch (type) {
+    case "file":
+      return "File";
+    case "directory":
+      return "Dir";
+    case "symlink":
+      return "Symlink";
+    case "other":
+      return "Other";
+  }
+}
+
+export function volumeSafetyNote(volume: { inUse: boolean; usedBy: readonly string[] }): string {
+  if (!volume.inUse) {
+    return "This volume is unused: no container or service currently references it. Deleting it still permanently erases all data inside.";
+  }
+  const references =
+    volume.usedBy.length === 0 ? "a container or service" : volume.usedBy.join(", ");
+  return `This volume is in use by ${references}. Delete is disabled while it is referenced.`;
+}
+
+export function volumeInspectionLimitNote(): string {
+  return "Inspection stopped at the safety limit (100 top-level entries, 10,000 scanned entries or 32 levels deep). Reported sizes are partial.";
 }

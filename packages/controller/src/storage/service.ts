@@ -3,6 +3,7 @@ import type {
   PublicStorageDefaults,
   PublicStorageStatus,
   PublicVolume,
+  PublicVolumeInspection,
   PublicVolumeRemoveResult,
 } from "@dldc/deployer-api";
 import type {
@@ -30,6 +31,7 @@ import { createVolumeManager, type VolumeManager } from "./volumes.ts";
 export interface StorageApi {
   usage(request?: StorageUsageRequest): Promise<StorageUsage>;
   prunePaths(options: StoragePruneOptions): Promise<StoragePruneResult>;
+  inspectVolume(name: string): Promise<PublicVolumeInspection>;
 }
 
 /** Public persistence and volume management API plus the internal storage API. */
@@ -261,6 +263,23 @@ export function createStorageService(
         inUse: volume.inUse,
         usedBy: [...volume.usedBy],
       }));
+    },
+
+    async inspectVolume(name) {
+      const validated = validateVolumeName(name, "volume name");
+      const metadata = await volumes.inspectVolume(validated);
+      const contents = await helper.inspectVolume(validated);
+      return {
+        name: metadata.name,
+        driver: metadata.driver,
+        createdAt: metadata.createdAt,
+        labels: metadata.labels.map((label) => ({ name: label.name, value: label.value })),
+        inUse: metadata.inUse,
+        usedBy: [...metadata.usedBy],
+        totalBytes: contents.totalBytes,
+        entries: contents.entries.map((entry) => ({ ...entry })),
+        truncated: contents.truncated,
+      };
     },
 
     removeVolume(name) {

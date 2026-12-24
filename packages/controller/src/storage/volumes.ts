@@ -13,11 +13,22 @@ export interface VolumeRecord {
   usedBy: string[];
 }
 
+export interface VolumeInspectionMetadata {
+  name: string;
+  driver: string;
+  createdAt: string | null;
+  labels: Array<{ name: string; value: string }>;
+  inUse: boolean;
+  usedBy: string[];
+}
+
 export interface VolumeManager {
   /** All Docker volumes sorted by name, with in-use references. */
   listVolumes(): Promise<VolumeRecord[]>;
   /** Usage details for named volumes from one shared Docker snapshot. */
   volumeUsage(names: readonly string[]): Promise<StorageVolumeUsage[]>;
+  /** Metadata and usage for one volume; missing volumes throw VolumeNotFoundError. */
+  inspectVolume(name: string): Promise<VolumeInspectionMetadata>;
   /** Remove one unused volume without force. */
   removeVolume(name: string): Promise<{ name: string; deleted: boolean }>;
 }
@@ -26,6 +37,10 @@ interface RawVolume {
   Name?: string;
   Driver?: string;
   CreatedAt?: string | null;
+}
+
+interface RawVolumeInspect {
+  Labels?: Record<string, unknown> | null;
 }
 
 interface RawContainer {
@@ -163,6 +178,40 @@ export function createVolumeManager(docker: Docker): VolumeManager {
           usedBy: [...found.usedBy],
         };
       });
+    },
+
+    async inspectVolume(name) {
+      const validated = validateVolumeName(name);
+      const { byName } = await snapshot();
+      const existing = byName.get(validated);
+      if (existing === undefined) {
+        throw new VolumeNotFoundError(validated);
+      }
+
+      let raw: RawVolumeInspect;
+      try {
+        raw = (await docker.getVolume(validated).inspect()) as unknown as RawVolumeInspect;
+      } catch (error) {
+        if (isNotFound(error)) {
+          throw new VolumeNotFoundError(validated);
+        }
+        throw error;
+      }
+      const labels: Array<{ name: string; value: string }> = [];
+      for (const [labelName, labelValue] of Object.entries(raw?.Labels ?? {})) {
+        if (typeof labelValue !== "string") continue;
+        labels.push({ name: labelName, value: labelValue });
+      }
+      labels.sort((a, b) => compareText(a.name, b.name));
+
+      return {
+        name: validated,
+        driver: existing.driver,
+        createdAt: existing.createdAt,
+        labels,
+        inUse: existing.inUse,
+        usedBy: [...existing.usedBy],
+      };
     },
 
     async removeVolume(name) {

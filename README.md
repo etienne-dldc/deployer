@@ -155,6 +155,14 @@ refreshes the reported version, and shows the persisted success, failure or
 rollback outcome with a manual **Refresh** action. See
 [Controller self-update](#controller-self-update).
 
+The **Storage** page shows host disk, controller data, volume counts and safety
+defaults, and lists all Docker volumes. Every volume has a read-only **Inspect**
+action opening a **What's inside** modal with its unused/in-use explanation,
+metadata, total size and top-level contents (loading, error, retry, empty and
+truncated states included). **Delete volume** is only offered for unused volumes
+and still requires the destructive confirmation dialog; in-use volumes cannot be
+deleted.
+
 The **Deploys** page shows persisted apply and redeploy runs newest first in a
 day-grouped list (Today, Yesterday, or the local date) with status, kind, short
 commit, start time/duration, and a live accent for active runs. Above the main
@@ -304,6 +312,7 @@ update already running or already up to date) and in-use volume removal are
 | `updates.start()` | Validate the latest exact release tag again, refuse with `409` while a deploy/redeploy is active or an update is already running, persist `updating` and launch the detached helper on the current controller image. Returns the `updating` status; accepts no image reference. |
 | `storage.status()` | Disk `{ totalBytes, usedBytes, freeBytes }` for the controller root filesystem, recursive `controllerDataBytes` under `DEPLOYER_DATA_DIR`, `volumeCount`, `unusedVolumeCount` (both from one Docker volume snapshot), and effective controller `defaults` (`logMaxSizeBytes`, `logMaxFiles`, run/repo/image retention, `storageRoots`). |
 | `volumes.list()` | All Docker volumes sorted by name as `{ name, driver, createdAt, inUse, usedBy }`; references come from all containers (including stopped) and current/previous Swarm service specs, labelled `container:<name>` / `service:<name>`. Fails closed when Docker/Swarm cannot be listed. |
+| `volumes.inspect(name)` | Read-only inspection of one volume: `{ name, driver, createdAt, labels, inUse, usedBy, totalBytes, entries, truncated }` with top-level entries `{ name, type, bytes, modifiedAt }` sorted by name. Mounts only that validated volume read-only in a no-network helper; never returns host paths or file contents. Unknown names return `404`, invalid names `400`; caps are 100 top-level entries, 10,000 scanned entries, depth 32 and 60s timeout, flagged by `truncated`. |
 | `volumes.remove(name)` | Remove one named volume without `force`; unknown names return `404`, invalid names `400`, and volumes referenced by any container/service return `409`. Never uses force and re-checks usage on a fresh snapshot first. |
 
 **Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
@@ -315,9 +324,9 @@ or update live services), delete services, read persisted deploy logs (which
 may contain deployment output or sensitive information and are stored under
 `DEPLOYER_DATA_DIR/runs`), view/change secrets, `secrets.backup` returns
 plaintext secret values, it can record backup metadata, clear the next
-scheduled run, remove unused Docker volumes, inspect storage usage, and start a
-validated controller self-update that replaces the managed controller
-container. The mutation-only `POST`/`405` transport rules
+scheduled run, remove unused Docker volumes, inspect storage usage and read
+Docker volume metadata/top-level file names and sizes, and start a validated
+controller self-update that replaces the managed controller container. The mutation-only `POST`/`405` transport rules
 prevent GET requests from changing state, but they are not authentication. The
 existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
 and are unchanged. Keep the controller on loopback/host-only access and let the
@@ -479,6 +488,10 @@ const pruned = await ctx.storage.prunePaths({
   dryRun: true, // optional, default false
 });
 // { path, dryRun, removedCount, keptCount, reclaimedBytes, removed, truncated }
+
+const inspected = await ctx.storage.inspectVolume("scratch");
+// { name, driver, createdAt, labels, inUse, usedBy, totalBytes, entries, truncated }
+// entries: { name, type: "file" | "directory" | "symlink" | "other", bytes, modifiedAt }[]
 ```
 
 At least one of `maxAgeDays` or `keepNewest` is required. Pruning lists only
@@ -489,18 +502,35 @@ is omitted or their mtime is older than the cutoff. A missing path returns an
 empty result. Removed entries are capped at 100 with `truncated: true`; the
 newest-first order means dry runs report the same candidates.
 
+`inspectVolume(name)` validates the Docker volume name first and returns `400`
+for invalid names and `404` for missing ones before launching a helper. It
+reports no host paths or file contents: metadata (`driver`, `createdAt`,
+sorted `labels`), usage (`inUse`, sorted `usedBy`) and the volume root's direct
+children sorted by name with `lstat` type, recursive apparent bytes (directories
+summed without following symlinks; symlinks count their own link size) and
+modification time. Inspection is bounded by hard caps: at most 100 top-level
+entries, 10,000 scanned descendants, 32 directory levels and the helper's 60s
+timeout (the helper is killed and removed on timeout). When an entry/scan/depth
+cap or unreadable entry stops sizing early, `truncated: true` is returned and
+`totalBytes`/entry sizes cover only what was scanned; a 60s helper timeout fails
+the request with an error. Empty volumes return `totalBytes: 0`, `entries: []`,
+`truncated: false`.
+
 Host paths are measured by a bounded one-shot helper container from
 `DEPLOYER_RUNNER_IMAGE` (User `0:0`, `NetworkMode: none`, host `/` mounted at
 `/host` read-only for usage and read-write for prune, bounded json-file log
 configuration via the controller logging defaults), because the controller
-cannot see `/src/data` directly; the helper is always removed afterwards. Disk
-usage uses `statfs` on the controller root; `controllerDataBytes` sums apparent
-bytes under `DEPLOYER_DATA_DIR` without following symlinks. Volume usage and
-removal come from one Docker snapshot; removal is always `force: false`,
-rejects volumes referenced by any container (including stopped) or current or
-previous Swarm service spec, and fails closed if containers/services cannot be
-listed. The public management endpoints are `storage.status`, `volumes.list`
-and `volumes.remove` (mutations via `POST`, errors `400`/`404`/`409` as above).
+cannot see `/src/data` directly; the helper is always removed afterwards. Volume
+inspection uses the same one-shot helper with `NetworkMode: none` and only the
+validated named volume mounted read-only at `/volume:ro`; its output contains
+no host paths. Disk usage uses `statfs` on the controller root;
+`controllerDataBytes` sums apparent bytes under `DEPLOYER_DATA_DIR` without
+following symlinks. Volume usage and removal come from one Docker snapshot;
+removal is always `force: false`, rejects volumes referenced by any container
+(including stopped) or current or previous Swarm service spec, and fails closed
+if containers/services cannot be listed. The public management endpoints are
+`storage.status`, `volumes.list`, `volumes.inspect` and `volumes.remove`
+(mutations via `POST`, errors `400`/`404`/`409` as above).
 
 ## Services
 
@@ -1225,7 +1255,7 @@ host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.12.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.13.0 redeploy \
      --message "after secrets"
    ```
 
@@ -1324,7 +1354,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.12.0 && git push origin v0.12.0
+git tag v0.13.0 && git push origin v0.13.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1332,8 +1362,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.12.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.12.0 --help
+npm view @dldc/deployer-cli@0.13.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.13.0 --help
 npm audit signatures
 ```
 
@@ -1351,7 +1381,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.12.0` for both packages with provenance.
+`0.13.0` for both packages with provenance.
 
 ## Design
 

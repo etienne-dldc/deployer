@@ -22,6 +22,9 @@ import {
   shortCommit,
   summarizeNextRun,
   summarizeSecrets,
+  volumeEntryTypeLabel,
+  volumeInspectionLimitNote,
+  volumeSafetyNote,
 } from "./format.ts";
 
 const services: PublicServiceSummary[] = [
@@ -222,6 +225,21 @@ describe("format helpers", () => {
         logs: "boom\n",
       }),
     ).toBe("Redeploy failed — no commit (run run-2).");
+  });
+
+  it("labels volume entry types and explains volume safety", () => {
+    expect(volumeEntryTypeLabel("file")).toBe("File");
+    expect(volumeEntryTypeLabel("directory")).toBe("Dir");
+    expect(volumeEntryTypeLabel("symlink")).toBe("Symlink");
+    expect(volumeEntryTypeLabel("other")).toBe("Other");
+    expect(volumeSafetyNote({ inUse: false, usedBy: [] })).toMatch(/unused/i);
+    expect(volumeSafetyNote({ inUse: false, usedBy: [] })).toMatch(/permanently erases/i);
+    expect(volumeSafetyNote({ inUse: true, usedBy: ["container:db", "service:db"] })).toContain(
+      "container:db, service:db",
+    );
+    expect(volumeSafetyNote({ inUse: true, usedBy: [] })).toMatch(/Delete is disabled/);
+    expect(volumeInspectionLimitNote()).toMatch(/100 top-level entries/);
+    expect(volumeInspectionLimitNote()).toMatch(/32 levels/);
   });
 
   it("formats deploy run metadata, statuses and timestamps", () => {

@@ -35,6 +35,8 @@ interface FakeDockerOptions {
   listContainersError?: Error;
   listServicesError?: Error;
   removeError?: Error;
+  inspectError?: Error;
+  labels?: Record<string, Record<string, string>>;
 }
 
 function dockerError(statusCode: number, message: string): Error {
@@ -46,6 +48,7 @@ function fakeDocker(options: FakeDockerOptions = {}) {
     listVolumes: 0,
     listContainers: 0,
     listServices: 0,
+    inspects: [] as string[],
     removes: [] as { name: string; options: unknown }[],
   };
   const docker = {
@@ -65,6 +68,11 @@ function fakeDocker(options: FakeDockerOptions = {}) {
       return options.services ?? [];
     },
     getVolume: (name: string) => ({
+      inspect: async () => {
+        calls.inspects.push(name);
+        if (options.inspectError !== undefined) throw options.inspectError;
+        return { Labels: options.labels?.[name] ?? null };
+      },
       remove: async (removeOptions: unknown) => {
         calls.removes.push({ name, options: removeOptions });
         if (options.removeError !== undefined) throw options.removeError;
@@ -227,6 +235,62 @@ describe("createVolumeManager", () => {
     });
     await expect(createVolumeManager(servicesFail.docker).volumeUsage(["data"])).rejects.toThrow(
       /swarm not available/,
+    );
+  });
+
+  it("inspects one volume with labels, usage and not-found/invalid errors", async () => {
+    const fake = fakeDocker({
+      volumes: [
+        { Name: "pgdata", Driver: "local", CreatedAt: "2026-01-01T00:00:00Z" },
+        { Name: "scratch", Driver: "", CreatedAt: null },
+      ],
+      containers: [{ Names: ["/app"], Mounts: [{ Type: "volume", Name: "pgdata" }] }],
+      labels: {
+        pgdata: { "com.example.role": "db", "com.example.env": "prod", ignored: 42 as never },
+      },
+    });
+    const manager = createVolumeManager(fake.docker);
+
+    await expect(manager.inspectVolume("pgdata")).resolves.toEqual({
+      name: "pgdata",
+      driver: "local",
+      createdAt: "2026-01-01T00:00:00Z",
+      labels: [
+        { name: "com.example.env", value: "prod" },
+        { name: "com.example.role", value: "db" },
+      ],
+      inUse: true,
+      usedBy: ["container:app"],
+    });
+    expect(fake.calls.inspects).toEqual(["pgdata"]);
+
+    await expect(manager.inspectVolume("scratch")).resolves.toEqual({
+      name: "scratch",
+      driver: "",
+      createdAt: null,
+      labels: [],
+      inUse: false,
+      usedBy: [],
+    });
+
+    await expect(manager.inspectVolume("ghost")).rejects.toThrow(VolumeNotFoundError);
+    await expect(manager.inspectVolume("../escape")).rejects.toThrow(StorageValidationError);
+    expect(fake.calls.inspects).toEqual(["pgdata", "scratch"]);
+
+    const gone = fakeDocker({
+      volumes: [{ Name: "data" }],
+      inspectError: dockerError(404, "no such volume: data"),
+    });
+    await expect(createVolumeManager(gone.docker).inspectVolume("data")).rejects.toThrow(
+      VolumeNotFoundError,
+    );
+
+    const broken = fakeDocker({
+      volumes: [{ Name: "data" }],
+      inspectError: new Error("daemon gone"),
+    });
+    await expect(createVolumeManager(broken.docker).inspectVolume("data")).rejects.toThrow(
+      /daemon gone/,
     );
   });
 

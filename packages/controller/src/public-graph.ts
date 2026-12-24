@@ -11,6 +11,7 @@ import type {
   PublicStorageStatus,
   PublicUpdateStatus,
   PublicVolume,
+  PublicVolumeInspection,
   PublicVolumeRemoveResult,
 } from "@dldc/deployer-api";
 import {
@@ -56,6 +57,7 @@ export interface UpdatesApi {
 export interface PublicStorageApi {
   status(): Promise<PublicStorageStatus>;
   listVolumes(): Promise<PublicVolume[]>;
+  inspectVolume(name: string): Promise<PublicVolumeInspection>;
   removeVolume(name: string): Promise<PublicVolumeRemoveResult>;
 }
 
@@ -199,6 +201,9 @@ export function createPublicGraphEngine(
     }),
     queryResolver(graph.PublicGraph.storage.status, () => requireStorage().status()),
     queryResolver(graph.PublicGraph.volumes.list, () => requireStorage().listVolumes()),
+    queryResolver(graph.PublicGraph.volumes.inspect, (_context, [name]) =>
+      requireStorage().inspectVolume(name),
+    ),
     mutationResolver(graph.PublicGraph.volumes.remove, (_context, [name]) =>
       requireStorage().removeVolume(name),
     ),

@@ -15,6 +15,7 @@ import type {
   StoragePruneResult,
   StorageUsage,
   StorageUsageRequest,
+  StorageVolumeInspection,
 } from "@dldc/deployer-sdk";
 import { PROTOCOL_VERSION } from "./protocol.ts";
 import { BackupStore } from "../backup/store.ts";
@@ -112,6 +113,7 @@ class FakeJobs implements JobManager {
 class FakeStorage implements StorageApi {
   readonly usageCalls: (StorageUsageRequest | undefined)[] = [];
   readonly pruneCalls: StoragePruneOptions[] = [];
+  readonly inspectCalls: string[] = [];
   usageResult: StorageUsage = {
     disk: { totalBytes: 1000, usedBytes: 400, freeBytes: 600 },
     paths: [],
@@ -126,6 +128,17 @@ class FakeStorage implements StorageApi {
     removed: [],
     truncated: false,
   };
+  inspectResult: StorageVolumeInspection = {
+    name: "scratch",
+    driver: "local",
+    createdAt: null,
+    labels: [],
+    inUse: false,
+    usedBy: [],
+    totalBytes: 0,
+    entries: [],
+    truncated: false,
+  };
 
   async usage(request?: StorageUsageRequest): Promise<StorageUsage> {
     this.usageCalls.push(request);
@@ -135,6 +148,11 @@ class FakeStorage implements StorageApi {
   async prunePaths(options: StoragePruneOptions): Promise<StoragePruneResult> {
     this.pruneCalls.push(options);
     return { ...this.pruneResult, path: options.path, dryRun: options.dryRun === true };
+  }
+
+  async inspectVolume(name: string): Promise<StorageVolumeInspection> {
+    this.inspectCalls.push(name);
+    return { ...this.inspectResult, name };
   }
 }
 
@@ -551,6 +569,12 @@ describe("internal socket", () => {
       truncated: false,
     });
     expect(storage.pruneCalls).toEqual([pruneOptions]);
+
+    await expect(executeQuery(q.Graph.storage.inspectVolume("scratch"), options)).resolves.toEqual({
+      ...storage.inspectResult,
+      name: "scratch",
+    });
+    expect(storage.inspectCalls).toEqual(["scratch"]);
   });
 
   it("reports a clear error when storage is not configured", async () => {
@@ -574,6 +598,9 @@ describe("internal socket", () => {
     try {
       await expect(
         executeQuery(q.Graph.storage.usage({}), { socket: otherSocket, token }),
+      ).rejects.toThrow(/storage API is not configured/);
+      await expect(
+        executeQuery(q.Graph.storage.inspectVolume("scratch"), { socket: otherSocket, token }),
       ).rejects.toThrow(/storage API is not configured/);
     } finally {
       await new Promise<void>((resolve) => otherServer.close(() => resolve()));

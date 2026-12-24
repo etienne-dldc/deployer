@@ -97,6 +97,19 @@ describe("createHarness", () => {
             truncated: false,
           } as never;
         }
+        if (path.join(".") === "Graph.storage.inspectVolume") {
+          return {
+            name: args[0],
+            driver: "local",
+            createdAt: null,
+            labels: [],
+            inUse: false,
+            usedBy: [],
+            totalBytes: 0,
+            entries: [],
+            truncated: false,
+          } as never;
+        }
         return null as never;
       },
     });
@@ -177,6 +190,10 @@ describe("createHarness", () => {
       path: "/src/data/app",
       dryRun: true,
     });
+    await expect(harness.context.storage.inspectVolume("scratch")).resolves.toMatchObject({
+      name: "scratch",
+      entries: [],
+    });
 
     expect(calls.slice(1)).toEqual([
       { path: ["Graph", "service", "inspect"], args: ["hello"] },
@@ -230,6 +247,7 @@ describe("createHarness", () => {
       { path: ["Graph", "state", "delete"], args: ["app", "feature"] },
       { path: ["Graph", "storage", "usage"], args: [{}] },
       { path: ["Graph", "storage", "prunePaths"], args: [pruneOptions] },
+      { path: ["Graph", "storage", "inspectVolume"], args: ["scratch"] },
     ]);
   });
 

@@ -157,6 +157,41 @@ export interface PublicVolumeRemoveResult {
   deleted: boolean;
 }
 
+export type PublicVolumeEntryType = "file" | "directory" | "symlink" | "other";
+
+/** One direct child of a Docker volume root, inspected read-only. */
+export interface PublicVolumeEntry {
+  name: string;
+  type: PublicVolumeEntryType;
+  /** Apparent recursive bytes without following symlinks; partial when truncated. */
+  bytes: number;
+  /** ISO-8601 modification time from lstat, or null when unavailable. */
+  modifiedAt: string | null;
+}
+
+export interface PublicVolumeLabel {
+  name: string;
+  value: string;
+}
+
+/** Read-only metadata and contents summary for one Docker volume. */
+export interface PublicVolumeInspection {
+  name: string;
+  driver: string;
+  createdAt: string | null;
+  /** Docker volume labels sorted by name. */
+  labels: PublicVolumeLabel[];
+  inUse: boolean;
+  /** Sorted/deduped references such as `container:<name>` and `service:<name>`. */
+  usedBy: string[];
+  /** Sum of the reported top-level entries (partial when `truncated` is true). */
+  totalBytes: number;
+  /** Direct children of the volume root sorted by name, capped at 100. */
+  entries: PublicVolumeEntry[];
+  /** True when entry/scan/depth caps stopped sizing before completion. */
+  truncated: boolean;
+}
+
 export interface PublicStorageDisk {
   totalBytes: number;
   usedBytes: number;
@@ -287,6 +322,8 @@ export interface PublicGraph {
   volumes: {
     /** All Docker volumes sorted by name, with in-use references from containers and services. */
     list: () => QueryResult<PublicVolume[]>;
+    /** Read-only metadata and top-level contents of one volume; unknown names return 404. */
+    inspect: (name: string) => QueryResult<PublicVolumeInspection>;
     /** Remove one unused volume without force; in-use volumes return 409. */
     remove: (name: string) => MutationResult<PublicVolumeRemoveResult>;
   };

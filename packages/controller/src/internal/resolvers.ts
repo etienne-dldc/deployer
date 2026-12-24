@@ -151,5 +151,10 @@ export function createResolvers(
       if (storage === undefined) throw new Error("storage API is not configured");
       return storage.prunePaths(options);
     }),
+
+    fn(graph.Graph.storage.inspectVolume, (_context, [name]) => {
+      if (storage === undefined) throw new Error("storage API is not configured");
+      return storage.inspectVolume(name);
+    }),
   ];
 }

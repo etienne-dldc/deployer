@@ -345,6 +345,36 @@ export interface StoragePruneResult {
   truncated: boolean;
 }
 
+export type StorageVolumeEntryType = "file" | "directory" | "symlink" | "other";
+
+/** One direct child of a Docker volume root, inspected read-only. */
+export interface StorageVolumeEntry {
+  name: string;
+  type: StorageVolumeEntryType;
+  /** Apparent recursive bytes without following symlinks; partial when truncated. */
+  bytes: number;
+  /** ISO-8601 modification time from lstat, or null when unavailable. */
+  modifiedAt: string | null;
+}
+
+/** Read-only metadata and contents summary for one Docker volume. */
+export interface StorageVolumeInspection {
+  name: string;
+  driver: string;
+  createdAt: string | null;
+  /** Docker volume labels sorted by name. */
+  labels: Label[];
+  inUse: boolean;
+  /** Sorted/deduped references such as `container:<name>` and `service:<name>`. */
+  usedBy: string[];
+  /** Sum of the reported top-level entries (partial when `truncated` is true). */
+  totalBytes: number;
+  /** Direct children of the volume root sorted by name, capped at 100. */
+  entries: StorageVolumeEntry[];
+  /** True when entry/scan/depth caps stopped sizing before completion. */
+  truncated: boolean;
+}
+
 /**
  * The ts-api schema. The same `Graph` is the server's resolver contract and the
  * client's type source. Keep this file self-contained and declarations-only:
@@ -416,5 +446,7 @@ export interface Graph {
     usage: (request: StorageUsageRequest) => StorageUsage;
     /** Delete old direct children of an allowed host path (dry run supported). */
     prunePaths: (options: StoragePruneOptions) => StoragePruneResult;
+    /** Read-only metadata and top-level contents summary of one Docker volume. */
+    inspectVolume: (name: string) => StorageVolumeInspection;
   };
 }
