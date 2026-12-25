@@ -7,6 +7,9 @@ whose default export is a deploy function**, executed once against the live
 system inside a hardened container. Every deploy is a git commit in the
 controller's history, and the package that ran is the package in that commit.
 
+To install deployer on a fresh Linux server, see
+[Install on a fresh server](#install-on-a-fresh-server).
+
 This repository is a pnpm workspace monorepo:
 
 | Path | What |
@@ -74,6 +77,231 @@ Rules enforced by both the CLI and the controller:
 - otherwise no unresolved bare specifiers — bundle, or import packages with
   `import type`;
 - limits: 20 MiB compressed, 64 MiB decompressed, 20 000 entries.
+
+## Install on a fresh server
+
+Run on the target Linux host as root (usually via `sudo`). Bootstrap prepares
+the host, pulls the images, and starts the controller. It does not install
+Docker Engine itself: install Docker Engine and make sure the daemon is running
+first (for example with `curl -fsSL https://get.docker.com | sh`), then run the
+bootstrap script.
+
+### Prerequisites
+
+- A Linux host with root access (`sudo`) and Docker Engine installed and
+  running. Bootstrap initializes a Swarm manager when Swarm is inactive and
+  exits with instructions if Docker is missing or the daemon is stopped; it
+  refuses to continue on a Swarm worker node.
+- `curl`, plus `tar` and `sha256sum` (or `shasum`) when Node.js must be
+  installed. Bootstrap installs Node.js 26 when no Node.js >= 20 is present
+  (override the major with `DEPLOYER_NODE_VERSION`).
+- Outbound access to `raw.githubusercontent.com` for the curl form's helper
+  scripts, `ghcr.io` for the images, and `nodejs.org` if Node.js is installed
+  automatically. Registry credentials can be configured with `docker login`
+  before or after bootstrap (bootstrap mounts `/root/.docker` read-only).
+- An SSH public key for CI deploy/redeploy access, supplied with
+  `--ssh-key <public-key>`, `--ssh-key-file <path>`, or
+  `DEPLOYER_SSH_PUBLIC_KEY`. The public key must be a single line. Without one,
+  existing `authorized_keys` is preserved; if there are none, bootstrap warns
+  that the deploy transport is not configured. You can rerun bootstrap later
+  with the key.
+
+### Bootstrap the server
+
+From a checkout of this repository:
+
+```sh
+git clone https://github.com/etienne-dldc/deployer.git
+cd deployer
+sudo ./scripts/bootstrap-server.sh --ssh-key "$(cat ~/.ssh/deployer.pub)"
+```
+
+Or without cloning, stream the bootstrap script from `main`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
+  | sudo bash -s -- --ssh-key "$(cat ~/.ssh/deployer.pub)"
+```
+
+Use `--ssh-key-file ~/.ssh/deployer.pub` instead of `--ssh-key` to read the
+public key from a file. In the curl form, the helper scripts are downloaded
+from the repository's `main` branch by default; override
+`DEPLOYER_APPLY_SCRIPT_URL`, `DEPLOYER_SECRETS_SCRIPT_URL`, and
+`DEPLOYER_STATE_SCRIPT_URL` to use different URLs. The checkout form prefers
+the local copies in `scripts/`.
+
+When passing environment overrides through `sudo`, use `sudo env NAME=value …`
+or `sudo -E`, since sudo resets the environment by default. For example, the
+curl form with an explicit token is:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
+  | sudo env DEPLOYER_TOKEN=change-me bash -s -- --ssh-key-file ~/.ssh/deployer.pub
+```
+
+### What bootstrap creates and starts
+
+The script is idempotent and:
+
+- verifies Docker, initializes a Swarm manager with
+  `docker swarm init --task-history-limit 1` when inactive, and leaves an active
+  manager alone; `DEPLOYER_SWARM_ADVERTISE_ADDR` is passed to
+  `--advertise-addr`;
+- creates the attachable Swarm overlay network `deployer-api` when missing, so
+  Swarm services such as the infra Caddy can resolve `deployer-controller:8787`
+  over the internal overlay;
+- creates `$DEPLOYER_DATA_DIR` (`0700`, default `/root/deployer-data`),
+  `/src/data` as the base for infra bind mounts (the controller also creates
+  missing bind mount source directories automatically), `/etc/deployer`, and
+  `/root/.docker` (`0700`) for host registry credentials;
+- creates the deploy user (default `deployer`, override with
+  `DEPLOYER_USER` or `--user`) with a home directory and `/bin/bash`; installs
+  `/usr/local/bin/deployer-apply.mjs` from `scripts/apply.mjs` plus the
+  `/usr/local/bin/deployer-apply` wrapper pinned to the host Node.js binary, and
+  writes a restricted `restrict,command="/usr/local/bin/deployer-apply"` entry
+  for the supplied key. Unrelated `authorized_keys` entries are preserved; an
+  existing entry for the same key is replaced with the restricted form;
+- installs `/usr/local/bin/deployer-secrets.mjs` from `scripts/secrets-cli.mjs`
+  plus the `/usr/local/bin/deployer-secrets` wrapper pinned to the same host
+  Node.js binary for host-side secret management;
+- installs `/usr/local/bin/deployer-state.mjs` from `scripts/state-cli.mjs`
+  plus the `/usr/local/bin/deployer-state` wrapper pinned to the same host
+  Node.js binary for host-side backup metadata and schedule inspection;
+- installs Node.js 26 from nodejs.org with checksum verification when no
+  Node.js >= 20 is present, then uses that absolute binary for the forced
+  command and host CLIs;
+- resolves the bearer token (env override `DEPLOYER_TOKEN`, existing
+  `/etc/deployer/token`, or a generated random value), stores it at
+  `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
+  writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller
+  with the token, data dir, runner image, port, host, Docker socket/config, log
+  rotation, and optional `DEPLOYER_STORAGE_ROOTS`;
+- pulls the controller and runner-base images, replaces the
+  `deployer-controller` container (`--restart unless-stopped`, managed label,
+  json-file log rotation), attaches it to the `deployer-api` overlay, mounting
+  the Docker socket, `/root/.docker` read-only, and `$DEPLOYER_DATA_DIR` at the
+  same absolute path, binding only `127.0.0.1:8787:8787` (the controller stays
+  loopback-only and is never published publicly), and waits for `/status`;
+- on re-run, updates the apply script, secrets/state CLIs and controller
+  container in place without touching deploy history, secret values, backup
+  metadata, schedule or other data under `$DEPLOYER_DATA_DIR`.
+
+### Post-install checkpoint
+
+Verify the controller is healthy and reachable on the host:
+
+```sh
+curl -fsS http://127.0.0.1:8787/status
+# ok
+sudo docker inspect --format '{{.Config.Image}}' deployer-controller
+# ghcr.io/etienne-dldc/deployer:latest (or the pinned image you passed)
+sudo docker inspect --format '{{.State.Status}}' deployer-controller
+# running
+sudo docker network inspect deployer-api --format '{{range .Containers}}{{.Name}} {{end}}'
+# deployer-controller
+```
+
+Bootstrap stores the generated bearer token at `/etc/deployer/token` and
+finishes with a `Bootstrap complete` summary. Configure DNS/GitHub Actions and
+run the first deploy as described in
+[First deploy, missing secrets, redeploy](#first-deploy-missing-secrets-redeploy).
+
+### Install the latest version and upgrade
+
+Bootstrap defaults to the moving `latest` tags:
+
+- controller: `ghcr.io/etienne-dldc/deployer:latest`
+- runner base: `ghcr.io/etienne-dldc/deployer-runner-base:latest`
+
+The Docker workflow publishes `latest` from the default `main` branch and
+immutable `major.minor.patch` tags from `v*` release tags (currently `0.13.0`,
+so `ghcr.io/etienne-dldc/deployer:0.13.0` and
+`ghcr.io/etienne-dldc/deployer-runner-base:0.13.0` are available). Bootstrap
+pulls the configured images on every run unless `DEPLOYER_SKIP_PULL=1` is set,
+so a fresh install with defaults pulls the current `latest` images.
+
+There are no image CLI flags; override the images with
+`DEPLOYER_CONTROLLER_IMAGE` and/or `DEPLOYER_RUNNER_IMAGE` environment
+variables. To install the exact current release instead of the moving `latest`
+tag:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
+  | sudo env \
+      DEPLOYER_CONTROLLER_IMAGE=ghcr.io/etienne-dldc/deployer:0.13.0 \
+      DEPLOYER_RUNNER_IMAGE=ghcr.io/etienne-dldc/deployer-runner-base:0.13.0 \
+      bash -s -- --ssh-key "$(cat ~/.ssh/deployer.pub)"
+```
+
+(With a checkout, pass the same `DEPLOYER_*` variables to
+`sudo env … ./scripts/bootstrap-server.sh`.) The selected runner image is
+written to `/etc/deployer/controller.env` on each run, so rerunning bootstrap
+without overrides returns both images to `latest`.
+
+To upgrade:
+
+- **Rerun bootstrap (controller and runner images, host helper scripts):**
+  rerun the same curl or checkout command. It replaces the controller container
+  in place, pulls the configured images, and preserves deploy data, tokens and
+  SSH keys. Pass pinned image variables to upgrade to a specific release such as
+  `0.13.0`.
+- **Update through the web UI (controller only):** the Overview **Controller
+  version** card checks GHCR for the highest exact semver release tag and offers
+  **Update to `<version>`** when the managed controller is older. Confirm it to
+  let the detached helper pull `ghcr.io/etienne-dldc/deployer:<version>` and
+  replace the controller with automatic rollback on failure. This requires the
+  managed `deployer-controller` container installed by bootstrap and does not
+  update the runner image, the separately deployed web app, or Swarm services;
+  see [Controller self-update](#controller-self-update) for requirements,
+  state, and manual first-rollout caveats. Rerun bootstrap to update the runner
+  image or host scripts.
+
+The forced-command script reads `/etc/deployer/token`, posts `deploy` archives
+to `/api/apply?message=…` and `redeploy` to `/api/redeploy?message=…`, prints
+the run logs to stdout, and exits non-zero unless `result.status` is `success`.
+The installed `deployer-secrets` CLI reads `/etc/deployer/token`, calls the
+`/api/secrets*` endpoints on `127.0.0.1:8787`, and is intended to be run on the
+host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
+`deployer-state` CLI does the same for `/api/backups*` and `/api/schedule` (see
+[Host state CLI](#host-state-cli)).
+
+### First deploy, missing secrets, redeploy
+
+1. Prerequisites the script cannot automate: point DNS records at the host, open
+   SSH and HTTP/HTTPS ports for Caddy, run `docker login <registry>` as root on
+   the host for every private registry the deploy uses (bootstrap mounts
+   `/root/.docker` read-only into the controller, which forwards matching auth
+   to pulls and Swarm services), and configure GitHub Actions
+   secrets/variables. For `infra`, these are `DEPLOY_HOST_DEV`,
+   `DEPLOYER_SSH_KEY_DEV` (private key matching the public key given to
+   bootstrap), `DEPLOY_HOST_PROD`, and `DEPLOYER_SSH_KEY_PROD`. Other deploy
+   repos may use `DEPLOY_HOST` (variable) and `DEPLOYER_SSH_KEY` (secret).
+2. Push the deploy repository. CI builds/packs and calls the CLI; the controller
+   commits the package and runs the isolated runner. A first deploy that
+   declares secrets is expected to fail with `missing required secrets`; the
+   declarations are still persisted.
+3. Inspect and set missing secrets with the host CLI over SSH (the deploy SSH
+   key only permits apply/redeploy; use your admin SSH access):
+
+   ```sh
+   ssh root@<host> deployer-secrets list
+   printf '%s\n' "$VALUE" | ssh root@<host> deployer-secrets set caddy OVH_APPLICATION_KEY
+   ssh root@<host> deployer-secrets generate app GENERATED
+   ```
+
+   Repeat for each `missing` entry (or restore a backup with
+   `ssh root@<host> deployer-secrets restore - < backup.json`); see
+   [Host secrets CLI](#host-secrets-cli) and
+   [Secrets backup and restore](#secrets-backup-and-restore).
+4. Re-run the last stored package without rebuilding:
+
+   ```sh
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.13.0 redeploy \
+     --message "after secrets"
+   ```
+
+   Or push again / wait for the scheduled redeploy. The apply succeeds once all
+   required secrets are present.
 
 ## Development
 
@@ -1132,135 +1360,6 @@ summary and the current view:
 ```json
 { "restored": { "groups": 2, "variables": 3 }, "view": { "…": "current /api/secrets view" } }
 ```
-
-## Bootstrap a fresh server
-
-Run on the target Linux host as root. Docker Engine must already be installed
-and running; the script exits with instructions if it is missing or stopped.
-From a checkout:
-
-```sh
-sudo ./scripts/bootstrap-server.sh --ssh-key "$(cat ~/.ssh/deployer.pub)"
-```
-
-Or without cloning, in one command:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
-  | sudo bash -s -- --ssh-key "ssh-ed25519 AAAA… deployer-ci"
-```
-
-Required inputs:
-
-- root (sudo), Docker Engine installed and running, and `curl`/`tar` plus
-  `sha256sum` (or `shasum`) if Node.js must be installed;
-- an SSH public key for CI (`--ssh-key`, `--ssh-key-file`, or
-  `DEPLOYER_SSH_PUBLIC_KEY`). Without one, existing `authorized_keys` is
-  preserved; if there are none, bootstrap warns that the deploy transport is not
-  configured.
-
-Optional environment variables: `DEPLOYER_TOKEN` (set/rotate; otherwise
-generated once and kept), `DEPLOYER_USER` (default `deployer`),
-`DEPLOYER_DATA_DIR` (default `/root/deployer-data`),
-`DEPLOYER_CONTROLLER_IMAGE` (default
-`ghcr.io/etienne-dldc/deployer:latest`), `DEPLOYER_RUNNER_IMAGE` (default
-`ghcr.io/etienne-dldc/deployer-runner-base:latest`),
-`DEPLOYER_SWARM_ADVERTISE_ADDR`, `DEPLOYER_SKIP_PULL=1` (use local images),
-`DEPLOYER_NODE_VERSION` (default `26`), `DEPLOYER_APPLY_SCRIPT_URL`,
-`DEPLOYER_SECRETS_SCRIPT_URL`, and `DEPLOYER_STATE_SCRIPT_URL` (script download
-URLs for the curl form; default raw GitHub URLs for this repository's `main`
-branch). When invoking through
-`sudo`, pass environment overrides explicitly (`sudo -E` or
-`sudo env DEPLOYER_TOKEN=… bash …`), since sudo resets the environment by
-default.
-
-The script is idempotent and:
-
-- verifies Docker, initializes a Swarm manager with
-  `docker swarm init --task-history-limit 1` when inactive, and leaves an active
-  manager alone;
-- creates the attachable Swarm overlay network `deployer-api` when missing, so
-  Swarm services such as the infra Caddy can resolve `deployer-controller:8787`
-  over the internal overlay;
-- creates `$DEPLOYER_DATA_DIR` (`0700`), `/src/data` as the base for infra bind
-  mounts (the controller also creates missing bind mount source directories
-  automatically), `/etc/deployer`, and `/root/.docker` (`0700`) for host
-  registry credentials;
-- creates the deploy user with a home directory and `/bin/bash`, installs
-  `/usr/local/bin/deployer-apply.mjs` from `scripts/apply.mjs` plus the
-  `/usr/local/bin/deployer-apply` wrapper pinned to the host Node.js binary, and
-  writes a restricted `restrict,command="/usr/local/bin/deployer-apply"` entry
-  for the supplied key. Unrelated `authorized_keys` entries are preserved; an
-  existing entry for the same key is replaced with the restricted form;
-- installs `/usr/local/bin/deployer-secrets.mjs` from `scripts/secrets-cli.mjs`
-  plus the `/usr/local/bin/deployer-secrets` wrapper pinned to the same host
-  Node.js binary for host-side secret management;
-- installs `/usr/local/bin/deployer-state.mjs` from `scripts/state-cli.mjs`
-  plus the `/usr/local/bin/deployer-state` wrapper pinned to the same host
-  Node.js binary for host-side backup metadata and schedule inspection;
-- installs Node.js 26 from nodejs.org with checksum verification when no
-  Node.js >= 20 is present, then uses that absolute binary for the forced
-  command and host CLIs;
-- resolves the bearer token (env override, existing
-  `/etc/deployer/token`, or a generated random value), stores it at
-  `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
-  writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller;
-- pulls the controller and runner-base images, replaces the
-  `deployer-controller` container (`--restart unless-stopped`), attaches it to
-  the `deployer-api` overlay, mounting the Docker socket, `/root/.docker`
-  read-only, and `$DEPLOYER_DATA_DIR` at the same absolute path, binding only
-  `127.0.0.1:8787:8787` (the controller stays loopback-only and is never
-  published publicly), and waits for `/status`.
-- on re-run, updates the apply script, secrets/state CLIs and controller
-  container in place without touching deploy history, secret values, backup
-  metadata, schedule or other data under `$DEPLOYER_DATA_DIR`.
-
-The forced-command script reads `/etc/deployer/token`, posts `deploy` archives
-to `/api/apply?message=…` and `redeploy` to `/api/redeploy?message=…`, prints
-the run logs to stdout, and exits non-zero unless `result.status` is `success`.
-The installed `deployer-secrets` CLI reads `/etc/deployer/token`, calls the
-`/api/secrets*` endpoints on `127.0.0.1:8787`, and is intended to be run on the
-host via SSH (see [Host secrets CLI](#host-secrets-cli)); the installed
-`deployer-state` CLI does the same for `/api/backups*` and `/api/schedule` (see
-[Host state CLI](#host-state-cli)).
-
-### First deploy, missing secrets, redeploy
-
-1. Prerequisites the script cannot automate: point DNS records at the host, open
-   SSH and HTTP/HTTPS ports for Caddy, run `docker login <registry>` as root on
-   the host for every private registry the deploy uses (bootstrap mounts
-   `/root/.docker` read-only into the controller, which forwards matching auth
-   to pulls and Swarm services), and configure GitHub Actions
-   secrets/variables. For `infra`, these are `DEPLOY_HOST_DEV`,
-   `DEPLOYER_SSH_KEY_DEV` (private key matching the public key given to
-   bootstrap), `DEPLOY_HOST_PROD`, and `DEPLOYER_SSH_KEY_PROD`. Other deploy
-   repos may use `DEPLOY_HOST` (variable) and `DEPLOYER_SSH_KEY` (secret).
-2. Push the deploy repository. CI builds/packs and calls the CLI; the controller
-   commits the package and runs the isolated runner. A first deploy that
-   declares secrets is expected to fail with `missing required secrets`; the
-   declarations are still persisted.
-3. Inspect and set missing secrets with the host CLI over SSH (the deploy SSH
-   key only permits apply/redeploy; use your admin SSH access):
-
-   ```sh
-   ssh root@<host> deployer-secrets list
-   printf '%s\n' "$VALUE" | ssh root@<host> deployer-secrets set caddy OVH_APPLICATION_KEY
-   ssh root@<host> deployer-secrets generate app GENERATED
-   ```
-
-   Repeat for each `missing` entry (or restore a backup with
-   `ssh root@<host> deployer-secrets restore - < backup.json`); see
-   [Host secrets CLI](#host-secrets-cli) and
-   [Secrets backup and restore](#secrets-backup-and-restore).
-4. Re-run the last stored package without rebuilding:
-
-   ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.13.0 redeploy \
-     --message "after secrets"
-   ```
-
-   Or push again / wait for the scheduled redeploy. The apply succeeds once all
-   required secrets are present.
 
 ## Docker
 
