@@ -31,6 +31,7 @@ Commands:
 Environment:
   DEPLOYER_URL          Controller base URL (default: ${DEFAULT_BASE_URL})
   DEPLOYER_TOKEN_FILE   Bearer token file (default: ${DEFAULT_TOKEN_PATH})
+  DEPLOYER_TOKEN        Bearer token fallback when the token file is unavailable
 
 Backups contain plaintext secret values; treat backup files as sensitive.
 `;
@@ -42,8 +43,18 @@ class CliError extends Error {
   }
 }
 
-async function readToken(options, env) {
-  const tokenPath = options.tokenPath ?? env.DEPLOYER_TOKEN_FILE ?? DEFAULT_TOKEN_PATH;
+function tokenFromEnv(env) {
+  const raw = env.DEPLOYER_TOKEN;
+  if (typeof raw !== "string") return null;
+  const token = raw.trim();
+  if (token === "") return null;
+  if (token.includes("\n") || token.includes("\r")) {
+    throw new CliError("DEPLOYER_TOKEN must be a single line");
+  }
+  return token;
+}
+
+async function readTokenFile(tokenPath) {
   let token;
   try {
     token = (await readFile(tokenPath, "utf8")).trim();
@@ -55,7 +66,24 @@ async function readToken(options, env) {
   if (token === "") {
     throw new CliError(`token file ${tokenPath} is empty`);
   }
-  return { token, tokenPath };
+  return token;
+}
+
+async function readToken(options, env) {
+  if (options.tokenPath !== undefined) {
+    return { token: await readTokenFile(options.tokenPath), tokenSource: options.tokenPath };
+  }
+
+  const tokenPath = env.DEPLOYER_TOKEN_FILE ?? DEFAULT_TOKEN_PATH;
+  try {
+    return { token: await readTokenFile(tokenPath), tokenSource: tokenPath };
+  } catch (error) {
+    const fallback = tokenFromEnv(env);
+    if (fallback !== null) {
+      return { token: fallback, tokenSource: "DEPLOYER_TOKEN environment variable" };
+    }
+    throw error;
+  }
 }
 
 async function readAll(stream) {
@@ -98,7 +126,7 @@ function errorDetail(payload, status) {
   return `HTTP ${String(status)}`;
 }
 
-async function requestJson(fetchImpl, url, token, tokenPath, init) {
+async function requestJson(fetchImpl, url, token, tokenSource, init) {
   const headers = {
     authorization: `Bearer ${token}`,
     accept: "application/json",
@@ -130,7 +158,7 @@ async function requestJson(fetchImpl, url, token, tokenPath, init) {
 
   if (!response.ok) {
     if (response.status === 401) {
-      throw new CliError(`unauthorized (HTTP 401); check the token file ${tokenPath}`);
+      throw new CliError(`unauthorized (HTTP 401); check ${tokenSource}`);
     }
     const detail = errorDetail(payload, response.status);
     const statusSuffix =
@@ -313,13 +341,13 @@ export async function main(options = {}) {
   }
 
   try {
-    const { token, tokenPath } = await readToken(options, env);
+    const { token, tokenSource } = await readToken(options, env);
     const baseUrl = options.baseUrl ?? env.DEPLOYER_URL ?? DEFAULT_BASE_URL;
 
     switch (parsed.kind) {
       case "list": {
         const url = endpoint(baseUrl, ["api", "secrets"]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {});
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {});
         if (parsed.json) {
           stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
         } else {
@@ -332,7 +360,7 @@ export async function main(options = {}) {
         const raw = await readAll(options.stdin ?? process.stdin);
         const value = stripOneTrailingNewline(raw.toString("utf8"));
         const url = endpoint(baseUrl, ["api", "secrets", parsed.group, parsed.name]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {
           method: "PUT",
           body: JSON.stringify({ value }),
         });
@@ -342,7 +370,7 @@ export async function main(options = {}) {
 
       case "generate": {
         const url = endpoint(baseUrl, ["api", "secrets", parsed.group, parsed.name, "generate"]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {
           method: "POST",
         });
         stdout.write(formatVariableStatus(payload, parsed.group, parsed.name));
@@ -351,7 +379,7 @@ export async function main(options = {}) {
 
       case "delete": {
         const url = endpoint(baseUrl, ["api", "secrets", parsed.group, parsed.name]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {
           method: "DELETE",
         });
         stdout.write(formatVariableStatus(payload, parsed.group, parsed.name));
@@ -360,7 +388,7 @@ export async function main(options = {}) {
 
       case "backup": {
         const url = endpoint(baseUrl, ["api", "secrets", "backup"]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {});
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {});
         const text = `${JSON.stringify(payload, null, 2)}\n`;
         if (parsed.file === undefined) {
           stdout.write(text);
@@ -402,7 +430,7 @@ export async function main(options = {}) {
         }
 
         const url = endpoint(baseUrl, ["api", "secrets", "restore"]);
-        const payload = await requestJson(fetchImpl, url, token, tokenPath, {
+        const payload = await requestJson(fetchImpl, url, token, tokenSource, {
           method: "POST",
           body: raw,
         });

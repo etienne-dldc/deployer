@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-sdk",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "SDK for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
   "keywords": [
     "deployer",

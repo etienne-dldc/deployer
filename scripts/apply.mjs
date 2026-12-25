@@ -42,8 +42,18 @@ export function parseForcedCommand(raw) {
   return { action, message };
 }
 
-async function readToken(options, env) {
-  const tokenPath = options.tokenPath ?? env.DEPLOYER_TOKEN_FILE ?? DEFAULT_TOKEN_PATH;
+function tokenFromEnv(env) {
+  const raw = env.DEPLOYER_TOKEN;
+  if (typeof raw !== "string") return null;
+  const token = raw.trim();
+  if (token === "") return null;
+  if (token.includes("\n") || token.includes("\r")) {
+    throw new Error("DEPLOYER_TOKEN must be a single line");
+  }
+  return token;
+}
+
+async function readTokenFile(tokenPath) {
   let token;
   try {
     token = (await readFile(tokenPath, "utf8")).trim();
@@ -58,6 +68,21 @@ async function readToken(options, env) {
   }
 
   return token;
+}
+
+async function readToken(options, env) {
+  if (options.tokenPath !== undefined) {
+    return await readTokenFile(options.tokenPath);
+  }
+
+  const tokenPath = env.DEPLOYER_TOKEN_FILE ?? DEFAULT_TOKEN_PATH;
+  try {
+    return await readTokenFile(tokenPath);
+  } catch (error) {
+    const fallback = tokenFromEnv(env);
+    if (fallback !== null) return fallback;
+    throw error;
+  }
 }
 
 async function readAll(stream) {

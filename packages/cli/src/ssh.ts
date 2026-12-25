@@ -14,6 +14,25 @@ export interface SshOptions {
   batch: boolean;
 }
 
+export interface SshAdminOptions {
+  host: string;
+  user: string;
+  identity?: string;
+  port?: number;
+  /** Already validated and encoded forced command (for example `secrets <payload>`). */
+  remoteCommand: string;
+  /** Fail instead of prompting, for CI. */
+  batch: boolean;
+}
+
+interface SshConnectionOptions {
+  host: string;
+  user: string;
+  identity?: string;
+  port?: number;
+  batch: boolean;
+}
+
 /**
  * Build the `ssh` argument list for a deploy or redeploy.
  *
@@ -22,14 +41,31 @@ export interface SshOptions {
  * CLI (`sanitizeMessage`) to match the server's parser.
  */
 export function sshArgs(options: SshOptions): string[] {
+  const command = options.command ?? options.action ?? "deploy";
+  return [
+    ...sshConnectionArgs(options),
+    `${options.user}@${options.host}`,
+    `${command} ${options.message}`,
+  ];
+}
+
+/**
+ * Build the `ssh` argument list for an encoded admin command.
+ *
+ * The caller passes the already validated `secrets <payload>` or
+ * `state <payload>` string; sshd forwards it as `SSH_ORIGINAL_COMMAND` to the
+ * containerized `deployer-admin` forced command.
+ */
+export function sshAdminArgs(options: SshAdminOptions): string[] {
+  return [...sshConnectionArgs(options), `${options.user}@${options.host}`, options.remoteCommand];
+}
+
+function sshConnectionArgs(options: SshConnectionOptions): string[] {
   const args = ["-T", "-o", "StrictHostKeyChecking=accept-new"];
 
   if (options.batch) args.push("-o", "BatchMode=yes");
   if (options.port !== undefined) args.push("-p", String(options.port));
   if (options.identity !== undefined) args.push("-i", options.identity, "-o", "IdentitiesOnly=yes");
-
-  const command = options.command ?? options.action ?? "deploy";
-  args.push(`${options.user}@${options.host}`, `${command} ${options.message}`);
 
   return args;
 }

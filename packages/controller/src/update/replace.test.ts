@@ -120,6 +120,7 @@ function createFakeDocker(options: FakeDockerOptions = {}) {
               Binds: [
                 "/var/run/docker.sock:/var/run/docker.sock",
                 "/root/.docker:/root/.docker:ro",
+                "/etc/deployer/token:/etc/deployer/token:ro",
                 "/root/deployer-data:/root/deployer-data",
               ],
               Mounts: [{ Type: "bind", Source: "/extra", Target: "/extra", ReadOnly: true }],
@@ -317,6 +318,7 @@ describe("replaceControllerContainer", () => {
         Binds: [
           "/var/run/docker.sock:/var/run/docker.sock",
           "/root/.docker:/root/.docker:ro",
+          "/etc/deployer/token:/etc/deployer/token:ro",
           "/root/deployer-data:/root/deployer-data",
         ],
         Mounts: [{ Type: "bind", Source: "/extra", Target: "/extra", ReadOnly: true }],

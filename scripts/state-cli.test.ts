@@ -306,6 +306,34 @@ describe("state CLI commands", () => {
     expect(calls[0]?.url.origin).toBe("http://127.0.0.1:9999");
     expect(calls[0]?.init.headers).toMatchObject({ authorization: "Bearer env-token" });
 
+    const fallbackCalls: FetchCall[] = [];
+    const fallback = await runCli(["backups", "list"], {
+      env: { DEPLOYER_TOKEN_FILE: "/does/not/exist", DEPLOYER_TOKEN: "fallback-token\n" },
+      fetchImpl: jsonFetch({ backups: [] }, 200, fallbackCalls),
+    });
+    expect(fallback.code).toBe(0);
+    expect(fallback.stderr).toBe("");
+    expect(fallbackCalls[0]?.init.headers).toMatchObject({
+      authorization: "Bearer fallback-token",
+    });
+
+    const preferredCalls: FetchCall[] = [];
+    const preferred = await runCli(["backups", "list"], {
+      env: { DEPLOYER_TOKEN_FILE: file, DEPLOYER_TOKEN: "ignored-token" },
+      fetchImpl: jsonFetch({ backups: [] }, 200, preferredCalls),
+    });
+    expect(preferred.code).toBe(0);
+    expect(preferredCalls[0]?.init.headers).toMatchObject({
+      authorization: "Bearer env-token",
+    });
+
+    const multiline = await runCli(["backups", "list"], {
+      env: { DEPLOYER_TOKEN_FILE: "/does/not/exist", DEPLOYER_TOKEN: "one\ntwo" },
+      fetchImpl: jsonFetch({ backups: [] }),
+    });
+    expect(multiline.code).toBe(1);
+    expect(multiline.stderr).toContain("single line");
+
     const unauthorized = await runCli(["schedule", "show"], {
       fetchImpl: jsonFetch({ error: "unauthorized" }, 401),
     });

@@ -71,11 +71,16 @@ async function runCli(
 ) {
   const stdout = sink();
   const stderr = sink();
-  const tokenPath = options.tokenPath ?? (await tokenFile());
+  const env = options.env ?? {};
+  const tokenPath =
+    options.tokenPath ??
+    (env.DEPLOYER_TOKEN_FILE === undefined && env.DEPLOYER_TOKEN === undefined
+      ? await tokenFile()
+      : undefined);
   const code = await main({
     argv,
-    env: options.env ?? {},
-    tokenPath,
+    env,
+    ...(tokenPath === undefined ? {} : { tokenPath }),
     stdin: options.stdin,
     stdout,
     stderr,
@@ -250,6 +255,34 @@ describe("secrets CLI commands", () => {
     expect(calls[0]?.url.origin).toBe("http://127.0.0.1:9999");
     expect(calls[0]?.url.pathname).toBe("/api/secrets");
     expect(calls[0]?.init.headers).toMatchObject({ authorization: "Bearer env-token" });
+
+    const fallbackCalls: FetchCall[] = [];
+    const fallback = await runCli(["list"], {
+      env: { DEPLOYER_TOKEN_FILE: "/does/not/exist", DEPLOYER_TOKEN: "fallback-token\n" },
+      fetchImpl: jsonFetch(secretsView, 200, fallbackCalls),
+    });
+    expect(fallback.code).toBe(0);
+    expect(fallback.stderr).toBe("");
+    expect(fallbackCalls[0]?.init.headers).toMatchObject({
+      authorization: "Bearer fallback-token",
+    });
+
+    const preferredCalls: FetchCall[] = [];
+    const preferred = await runCli(["list"], {
+      env: { DEPLOYER_TOKEN_FILE: file, DEPLOYER_TOKEN: "ignored-token" },
+      fetchImpl: jsonFetch(secretsView, 200, preferredCalls),
+    });
+    expect(preferred.code).toBe(0);
+    expect(preferredCalls[0]?.init.headers).toMatchObject({
+      authorization: "Bearer env-token",
+    });
+
+    const multiline = await runCli(["list"], {
+      env: { DEPLOYER_TOKEN_FILE: "/does/not/exist", DEPLOYER_TOKEN: "one\ntwo" },
+      fetchImpl: jsonFetch(secretsView),
+    });
+    expect(multiline.code).toBe(1);
+    expect(multiline.stderr).toContain("single line");
   });
 
   it("sets values from stdin, stripping one trailing newline or CRLF", async () => {

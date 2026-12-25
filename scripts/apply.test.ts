@@ -166,6 +166,65 @@ describe("forced-command apply script", () => {
     expect(stderr.read()).not.toContain("secret-token");
   });
 
+  it("falls back to DEPLOYER_TOKEN when the token file is unavailable", async () => {
+    const calls: FetchCall[] = [];
+    const code = await main({
+      env: {
+        DEPLOYER_TOKEN: "env-token\n",
+        DEPLOYER_TOKEN_FILE: "/does/not/exist",
+        SSH_ORIGINAL_COMMAND: "redeploy",
+      },
+      stdout: sink(),
+      stderr: sink(),
+      fetchImpl: jsonFetch(
+        { runId: "run-4", commit: "abc", status: "success", logs: "" },
+        200,
+        calls,
+      ),
+    });
+
+    expect(code).toBe(0);
+    expect(calls[0]?.init.headers).toMatchObject({ authorization: "Bearer env-token" });
+  });
+
+  it("prefers the token file over DEPLOYER_TOKEN", async () => {
+    const calls: FetchCall[] = [];
+    const code = await main({
+      env: {
+        DEPLOYER_TOKEN: "env-token",
+        SSH_ORIGINAL_COMMAND: "redeploy",
+      },
+      tokenPath: await tokenFile(),
+      stdout: sink(),
+      stderr: sink(),
+      fetchImpl: jsonFetch(
+        { runId: "run-5", commit: "abc", status: "success", logs: "" },
+        200,
+        calls,
+      ),
+    });
+
+    expect(code).toBe(0);
+    expect(calls[0]?.init.headers).toMatchObject({ authorization: "Bearer secret-token" });
+  });
+
+  it("rejects multiline DEPLOYER_TOKEN values", async () => {
+    const stderr = sink();
+    const code = await main({
+      env: {
+        DEPLOYER_TOKEN: "line-one\nline-two",
+        DEPLOYER_TOKEN_FILE: "/does/not/exist",
+        SSH_ORIGINAL_COMMAND: "redeploy",
+      },
+      stdout: sink(),
+      stderr,
+      fetchImpl: jsonFetch({}),
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.read()).toContain("single line");
+  });
+
   it("fails without calling the controller for invalid commands or missing tokens", async () => {
     let called = false;
     const fetchImpl = (async () => {

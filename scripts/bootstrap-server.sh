@@ -13,19 +13,20 @@ CONTAINER_NAME="deployer-controller"
 DEPLOYER_API_NETWORK="deployer-api"
 TOKEN_FILE="/etc/deployer/token"
 CONTROLLER_ENV_FILE="/etc/deployer/controller.env"
-APPLY_PATH="/usr/local/bin/deployer-apply.mjs"
-WRAPPER_PATH="/usr/local/bin/deployer-apply"
-FORCED_COMMAND="$WRAPPER_PATH"
-SECRETS_CLI_PATH="/usr/local/bin/deployer-secrets.mjs"
-SECRETS_WRAPPER_PATH="/usr/local/bin/deployer-secrets"
-STATE_CLI_PATH="/usr/local/bin/deployer-state.mjs"
-STATE_WRAPPER_PATH="/usr/local/bin/deployer-state"
+SUDOERS_FILE="/etc/sudoers.d/deployer-apply"
 SSH_PUBLIC_KEY="${DEPLOYER_SSH_PUBLIC_KEY:-}"
+ADMIN_SSH_PUBLIC_KEY="${DEPLOYER_ADMIN_SSH_PUBLIC_KEY:-}"
 LOG_MAX_SIZE="${DEPLOYER_LOG_MAX_SIZE:-10m}"
 LOG_MAX_FILES="${DEPLOYER_LOG_MAX_FILES:-3}"
 STORAGE_ROOTS="${DEPLOYER_STORAGE_ROOTS:-}"
 SSH_KEY_FILE=""
-TMP_DIR=""
+ADMIN_SSH_KEY_FILE=""
+DOCKER_BIN=""
+SUDO_BIN=""
+VISUDO_BIN=""
+FORCED_COMMAND=""
+ADMIN_FORCED_COMMAND=""
+NORMALIZED_KEY=""
 
 log() { printf '[deployer-bootstrap] %s\n' "$*"; }
 warn() { printf '[deployer-bootstrap] warning: %s\n' "$*" >&2; }
@@ -34,20 +35,17 @@ die() {
   exit 1
 }
 
-cleanup() {
-  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
-    rm -rf "$TMP_DIR"
-  fi
-}
-trap cleanup EXIT
-
 usage() {
   cat <<'EOF'
 Usage: bootstrap-server.sh [options]
 
-Bootstraps Docker Swarm, secrets, the SSH deploy transport, the host secrets
-and state CLIs, and the deployer controller on this Linux host. Re-running
-updates the controller in place.
+Bootstraps Docker Swarm, secrets, the SSH deploy transport, and the deployer
+controller on this Linux host. Re-running updates the controller in place.
+
+The deployer CLI entrypoints (deployer-apply, deployer-admin, deployer-secrets,
+deployer-state) are baked into the controller image and run inside the
+controller container. Bootstrap installs no Node.js runtime or deployer scripts
+on the host.
 
 Registry credentials: run `docker login <registry>` as root on this host (or
 place config.json in /root/.docker). Bootstrap creates /root/.docker (0700)
@@ -55,13 +53,17 @@ and mounts it read-only into the controller, which forwards matching auth when
 pulling images and creating/updating Swarm services.
 
 Options:
-  --ssh-key <public-key>      SSH public key allowed to run deploy/redeploy
-  --ssh-key-file <path>       Read the SSH public key from a file
+  --ssh-key <public-key>      SSH public key allowed to run deploy/redeploy only
+  --ssh-key-file <path>       Read the deploy SSH public key from a file
+  --admin-ssh-key <key>       SSH public key allowed to run secrets/state admin
+                              commands through deployer-admin (use a separate key)
+  --admin-ssh-key-file <path> Read the admin SSH public key from a file
   --user <name>               SSH deploy user (default: deployer)
   -h, --help                  Show this help
 
 Environment:
   DEPLOYER_SSH_PUBLIC_KEY     Same as --ssh-key
+  DEPLOYER_ADMIN_SSH_PUBLIC_KEY  Same as --admin-ssh-key
   DEPLOYER_USER               Same as --user
   DEPLOYER_DATA_DIR           Controller data dir (default: /root/deployer-data)
   DEPLOYER_TOKEN              Set/rotate the controller bearer token; otherwise
@@ -79,11 +81,6 @@ Environment:
                               controller.env only when supplied
   DEPLOYER_SWARM_ADVERTISE_ADDR  Passed to `docker swarm init --advertise-addr`
   DEPLOYER_SKIP_PULL=1        Use already-local images instead of pulling
-  DEPLOYER_NODE_VERSION       Node.js major to install when missing (default: 26)
-  DEPLOYER_NODE_BASE_URL      Node.js dist mirror (default: https://nodejs.org/dist)
-  DEPLOYER_APPLY_SCRIPT_URL   apply.mjs URL used by the curl | bash form
-  DEPLOYER_SECRETS_SCRIPT_URL secrets-cli.mjs URL used by the curl | bash form
-  DEPLOYER_STATE_SCRIPT_URL   state-cli.mjs URL used by the curl | bash form
 EOF
 }
 
@@ -98,6 +95,16 @@ parse_args() {
       --ssh-key-file)
         [[ $# -ge 2 ]] || die "--ssh-key-file needs a value"
         SSH_KEY_FILE="$2"
+        shift 2
+        ;;
+      --admin-ssh-key)
+        [[ $# -ge 2 ]] || die "--admin-ssh-key needs a value"
+        ADMIN_SSH_PUBLIC_KEY="$2"
+        shift 2
+        ;;
+      --admin-ssh-key-file)
+        [[ $# -ge 2 ]] || die "--admin-ssh-key-file needs a value"
+        ADMIN_SSH_KEY_FILE="$2"
         shift 2
         ;;
       --user)
@@ -131,11 +138,9 @@ validate_config() {
     [[ -r "$SSH_KEY_FILE" ]] || die "cannot read SSH public key file: $SSH_KEY_FILE"
     SSH_PUBLIC_KEY="$(tr -d '\r' < "$SSH_KEY_FILE" | awk 'NF { print; exit }')"
   fi
-}
-
-ensure_tmp() {
-  if [[ -z "$TMP_DIR" ]]; then
-    TMP_DIR="$(mktemp -d)"
+  if [[ -n "$ADMIN_SSH_KEY_FILE" ]]; then
+    [[ -r "$ADMIN_SSH_KEY_FILE" ]] || die "cannot read admin SSH public key file: $ADMIN_SSH_KEY_FILE"
+    ADMIN_SSH_PUBLIC_KEY="$(tr -d '\r' < "$ADMIN_SSH_KEY_FILE" | awk 'NF { print; exit }')"
   fi
 }
 
@@ -155,7 +160,9 @@ ensure_docker() {
     docker info >/dev/null 2>&1 ||
       die "Docker daemon is not running. Start it (for example: systemctl start docker) and re-run."
   fi
-  log "Docker is available"
+  DOCKER_BIN="$(command -v docker)"
+  [[ "$DOCKER_BIN" == /* ]] || die "could not resolve an absolute path for the docker binary"
+  log "Docker is available at $DOCKER_BIN"
 }
 
 ensure_swarm() {
@@ -225,121 +232,49 @@ ensure_user() {
   fi
 }
 
-node_is_supported() {
-  command -v node >/dev/null 2>&1 || return 1
-  node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' >/dev/null 2>&1
+ensure_host_tools() {
+  command -v curl >/dev/null 2>&1 ||
+    die "curl is required for bootstrap health checks and the curl | bash installer"
+
+  SUDO_BIN="$(command -v sudo 2>/dev/null || true)"
+  [[ -n "$SUDO_BIN" && "$SUDO_BIN" == /* ]] ||
+    die "sudo is required for the restricted SSH forced command; install sudo and re-run"
+
+  VISUDO_BIN="$(command -v visudo 2>/dev/null || true)"
+  if [[ -z "$VISUDO_BIN" && -x /usr/sbin/visudo ]]; then
+    VISUDO_BIN="/usr/sbin/visudo"
+  fi
+  [[ -n "$VISUDO_BIN" && "$VISUDO_BIN" == /* ]] ||
+    die "visudo is required to validate the restricted sudoers rule; install sudo and re-run"
+
+  [[ -n "$DOCKER_BIN" ]] || die "Docker path was not resolved"
+  FORCED_COMMAND="$SUDO_BIN -n $DOCKER_BIN exec -i -e SSH_ORIGINAL_COMMAND $CONTAINER_NAME deployer-apply"
+  ADMIN_FORCED_COMMAND="$SUDO_BIN -n $DOCKER_BIN exec -i -e SSH_ORIGINAL_COMMAND $CONTAINER_NAME deployer-admin"
 }
 
-install_node() {
-  local major="${DEPLOYER_NODE_VERSION:-26}"
-  local base="${DEPLOYER_NODE_BASE_URL:-https://nodejs.org/dist}"
-  local arch file expected actual name
-  case "$(uname -m)" in
-    x86_64 | amd64) arch="x64" ;;
-    aarch64 | arm64) arch="arm64" ;;
-    armv7l) arch="armv7l" ;;
-    *) die "unsupported architecture $(uname -m); install Node.js >= 20 manually and re-run" ;;
-  esac
-
-  command -v curl >/dev/null 2>&1 || die "curl is required to install Node.js automatically; install Node.js >= 20 and re-run"
-  command -v tar >/dev/null 2>&1 || die "tar is required to install Node.js automatically"
-  ensure_tmp
-  log "Installing Node.js ${major}.x (linux-${arch}) into /usr/local/lib/nodejs"
-  curl -fsSL "$base/latest-v${major}.x/SHASUMS256.txt" -o "$TMP_DIR/SHASUMS256.txt" ||
-    die "cannot download Node.js checksums from $base"
-
-  file="$(awk -v suffix="linux-${arch}.tar.gz" '$2 ~ suffix "$" { print $2; exit }' "$TMP_DIR/SHASUMS256.txt")"
-  [[ -n "$file" ]] || die "could not find linux-${arch} in Node.js SHASUMS256.txt"
-  expected="$(awk -v file="$file" '$2 == file { print $1; exit }' "$TMP_DIR/SHASUMS256.txt")"
-  curl -fsSL "$base/latest-v${major}.x/$file" -o "$TMP_DIR/$file" ||
-    die "cannot download Node.js tarball $file"
-
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$TMP_DIR/$file" | awk '{ print $1 }')"
-  elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$TMP_DIR/$file" | awk '{ print $1 }')"
-  else
-    die "sha256sum or shasum is required to verify the Node.js download"
+install_sudoers_rule() {
+  local tmp rule_deploy rule_admin
+  rule_deploy="$DOCKER_BIN exec -i -e SSH_ORIGINAL_COMMAND $CONTAINER_NAME deployer-apply"
+  rule_admin="$DOCKER_BIN exec -i -e SSH_ORIGINAL_COMMAND $CONTAINER_NAME deployer-admin"
+  install -d -m 755 /etc/sudoers.d
+  tmp="$(mktemp /etc/sudoers.d/deployer-apply.XXXXXX)"
+  {
+    printf '# Managed by deployer bootstrap-server.sh.\n'
+    printf '# Allows %s only to run the containerized deployer-apply and deployer-admin forced commands.\n' "$DEPLOYER_USER"
+    printf 'Defaults:%s env_keep += "SSH_ORIGINAL_COMMAND"\n' "$DEPLOYER_USER"
+    printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOYER_USER" "$rule_deploy"
+    printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOYER_USER" "$rule_admin"
+  } > "$tmp"
+  chown root:root "$tmp"
+  chmod 440 "$tmp"
+  if ! "$VISUDO_BIN" -cf "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    die "generated sudoers rule failed validation; check sudo is installed correctly"
   fi
-  [[ "$actual" == "$expected" ]] || die "Node.js tarball checksum mismatch"
-
-  name="${file%.tar.gz}"
-  install -d -m 755 /usr/local/lib/nodejs /usr/local/bin
-  rm -rf "/usr/local/lib/nodejs/$name"
-  tar -xzf "$TMP_DIR/$file" -C /usr/local/lib/nodejs || die "could not extract $file"
-  ln -sfn "/usr/local/lib/nodejs/$name/bin/node" /usr/local/bin/node
-  ln -sfn "/usr/local/lib/nodejs/$name/bin/npm" /usr/local/bin/npm
-  ln -sfn "/usr/local/lib/nodejs/$name/bin/npx" /usr/local/bin/npx
-  export PATH="/usr/local/bin:$PATH"
-  hash -r
-}
-
-ensure_node() {
-  if ! node_is_supported; then
-    install_node
-  fi
-  NODE_BIN="$(command -v node 2>/dev/null || true)"
-  if [[ -z "$NODE_BIN" && -x /usr/local/bin/node ]]; then
-    NODE_BIN="/usr/local/bin/node"
-  fi
-  [[ -n "$NODE_BIN" ]] || die "Node.js >= 20 is required but could not be found after install"
-  node_is_supported || die "Node.js >= 20 is required; found $("$NODE_BIN" --version 2>/dev/null || printf unknown)"
-  log "Node.js available at $NODE_BIN ($("$NODE_BIN" --version))"
-}
-
-install_node_script() {
-  local name="$1" url="$2" destination="$3" wrapper="$4" description="$5"
-  local script_path="${BASH_SOURCE[0]:-}" script_dir="" source
-  if [[ -n "$script_path" && -f "$script_path" ]]; then
-    script_dir="$(cd -- "$(dirname -- "$script_path")" && pwd)"
-  fi
-
-  if [[ -n "$script_dir" && -f "$script_dir/$name" ]]; then
-    source="$script_dir/$name"
-  else
-    source="$url"
-  fi
-
-  if [[ "$source" == http://* || "$source" == https://* ]]; then
-    command -v curl >/dev/null 2>&1 || die "curl is required to download $name"
-    ensure_tmp
-    curl -fsSL "$source" -o "$TMP_DIR/$name" || die "cannot download $name from $source"
-    source="$TMP_DIR/$name"
-  fi
-  [[ -f "$source" ]] || die "cannot find $name at $source"
-
-  install -m 0755 -o root -g root "$source" "$destination"
-  ensure_tmp
-  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$NODE_BIN" "$destination" > "$TMP_DIR/$name-wrapper"
-  install -m 0755 -o root -g root "$TMP_DIR/$name-wrapper" "$wrapper"
-  log "Installed $description at $wrapper"
-}
-
-install_apply_script() {
-  install_node_script \
-    "apply.mjs" \
-    "${DEPLOYER_APPLY_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/apply.mjs}" \
-    "$APPLY_PATH" \
-    "$WRAPPER_PATH" \
-    "forced-command transport"
-}
-
-install_secrets_cli() {
-  install_node_script \
-    "secrets-cli.mjs" \
-    "${DEPLOYER_SECRETS_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/secrets-cli.mjs}" \
-    "$SECRETS_CLI_PATH" \
-    "$SECRETS_WRAPPER_PATH" \
-    "secrets CLI"
-}
-
-install_state_cli() {
-  install_node_script \
-    "state-cli.mjs" \
-    "${DEPLOYER_STATE_SCRIPT_URL:-https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/state-cli.mjs}" \
-    "$STATE_CLI_PATH" \
-    "$STATE_WRAPPER_PATH" \
-    "state CLI"
+  mv -f "$tmp" "$SUDOERS_FILE"
+  chown root:root "$SUDOERS_FILE"
+  chmod 440 "$SUDOERS_FILE"
+  log "Installed restricted sudoers rules at $SUDOERS_FILE (docker exec deployer-apply and deployer-admin only)"
 }
 
 write_token() {
@@ -390,37 +325,25 @@ write_token() {
   log "Token stored at $TOKEN_FILE (0600, owner $DEPLOYER_USER)"
 }
 
-install_ssh_key() {
-  local auth_dir="$DEPLOYER_HOME/.ssh"
-  local auth_file="$auth_dir/authorized_keys"
-  install -d -m 700 -o "$DEPLOYER_USER" -g "$DEPLOYER_GROUP" "$auth_dir"
-
-  if [[ -z "$SSH_PUBLIC_KEY" ]]; then
-    if [[ -s "$auth_file" ]]; then
-      chown "$DEPLOYER_USER:$DEPLOYER_GROUP" "$auth_file"
-      chmod 600 "$auth_file"
-      log "Preserving existing authorized_keys for $DEPLOYER_USER"
-    else
-      warn "No SSH public key supplied (--ssh-key or DEPLOYER_SSH_PUBLIC_KEY) and $auth_file is empty; SSH deploy transport is not configured yet."
-    fi
-    return
+normalize_ssh_public_key() {
+  local key="$1" label="$2"
+  if [[ "$key" == *$'\n'* || "$key" == *$'\r'* ]]; then
+    die "$label SSH public key must be a single line"
   fi
-
-  if [[ "$SSH_PUBLIC_KEY" == *$'\n'* || "$SSH_PUBLIC_KEY" == *$'\r'* ]]; then
-    die "SSH public key must be a single line"
-  fi
-  SSH_PUBLIC_KEY="$(printf '%s' "$SSH_PUBLIC_KEY" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  if ! printf '%s\n' "$SSH_PUBLIC_KEY" |
+  key="$(printf '%s' "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if ! printf '%s\n' "$key" |
     grep -Eq '^(ssh-[A-Za-z0-9-]+|ecdsa-sha2-[A-Za-z0-9-]+|sk-[A-Za-z0-9@.-]+)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]].*)?$'; then
-    die "invalid SSH public key"
+    die "invalid $label SSH public key"
   fi
+  NORMALIZED_KEY="$key"
+}
 
-  local key_type key_blob auth_line tmp_auth
-  read -r key_type key_blob _ <<< "$SSH_PUBLIC_KEY"
-  auth_line="restrict,command=\"$FORCED_COMMAND\" $key_type $key_blob deployer"
+upsert_authorized_key() {
+  local auth_dir="$1" auth_file="$2" key_type="$3" key_blob="$4"
+  local canonical="$5" tmp_auth
   tmp_auth="$(mktemp "$auth_dir/authorized_keys.XXXXXX")"
   if [[ -f "$auth_file" ]]; then
-    awk -v keytype="$key_type" -v keyblob="$key_blob" -v canonical="$auth_line" '
+    awk -v keytype="$key_type" -v keyblob="$key_blob" -v canonical="$canonical" '
       {
         matchline = 0
         for (i = 1; i <= NF; i++) {
@@ -441,7 +364,7 @@ install_ssh_key() {
       }
     ' "$auth_file" > "$tmp_auth"
   else
-    printf '%s\n' "$auth_line" > "$tmp_auth"
+    printf '%s\n' "$canonical" > "$tmp_auth"
   fi
   chown "$DEPLOYER_USER:$DEPLOYER_GROUP" "$tmp_auth"
   chmod 600 "$tmp_auth"
@@ -452,7 +375,80 @@ install_ssh_key() {
   else
     mv -f "$tmp_auth" "$auth_file"
   fi
-  log "Authorized deploy key for $DEPLOYER_USER (forced command $FORCED_COMMAND)"
+}
+
+authorized_key_has_marker() {
+  local auth_file="$1" key_type="$2" key_blob="$3" marker="$4"
+  [[ -f "$auth_file" ]] || return 1
+  awk -v keytype="$key_type" -v keyblob="$key_blob" -v marker="$marker" '
+    {
+      matchline = 0
+      for (i = 1; i <= NF; i++) {
+        if ($i == keytype && $(i + 1) == keyblob) {
+          matchline = 1
+          break
+        }
+      }
+      if (matchline && index($0, marker) > 0) found = 1
+    }
+    END {
+      exit found ? 0 : 1
+    }
+  ' "$auth_file"
+}
+
+install_ssh_key() {
+  local auth_dir="$DEPLOYER_HOME/.ssh"
+  local auth_file="$auth_dir/authorized_keys"
+  local deploy_type="" deploy_blob="" admin_type="" admin_blob=""
+  install -d -m 700 -o "$DEPLOYER_USER" -g "$DEPLOYER_GROUP" "$auth_dir"
+
+  if [[ -n "$SSH_PUBLIC_KEY" ]]; then
+    normalize_ssh_public_key "$SSH_PUBLIC_KEY" "deploy"
+    read -r deploy_type deploy_blob _ <<< "$NORMALIZED_KEY"
+  fi
+  if [[ -n "$ADMIN_SSH_PUBLIC_KEY" ]]; then
+    normalize_ssh_public_key "$ADMIN_SSH_PUBLIC_KEY" "admin"
+    read -r admin_type admin_blob _ <<< "$NORMALIZED_KEY"
+  fi
+
+  if [[ -n "$deploy_type" && -n "$admin_type" &&
+    "$deploy_type $deploy_blob" == "$admin_type $admin_blob" ]]; then
+    die "deploy and admin SSH public keys must be different; use separate keys for deploy/redeploy and admin commands"
+  fi
+  if [[ -n "$deploy_type" ]] &&
+    authorized_key_has_marker "$auth_file" "$deploy_type" "$deploy_blob" "deployer-admin"; then
+    die "deploy and admin SSH public keys must be different; use separate keys for deploy/redeploy and admin commands"
+  fi
+  if [[ -n "$admin_type" ]] &&
+    authorized_key_has_marker "$auth_file" "$admin_type" "$admin_blob" "deployer-apply"; then
+    die "deploy and admin SSH public keys must be different; use separate keys for deploy/redeploy and admin commands"
+  fi
+
+  if [[ -z "$deploy_type" && -z "$admin_type" ]]; then
+    if [[ -s "$auth_file" ]]; then
+      chown "$DEPLOYER_USER:$DEPLOYER_GROUP" "$auth_file"
+      chmod 600 "$auth_file"
+      log "Preserving existing authorized_keys for $DEPLOYER_USER"
+    else
+      warn "No SSH public key supplied (--ssh-key or --admin-ssh-key) and $auth_file is empty; SSH deploy and admin transports are not configured yet."
+    fi
+    return
+  fi
+
+  if [[ -n "$deploy_type" ]]; then
+    upsert_authorized_key "$auth_dir" "$auth_file" "$deploy_type" "$deploy_blob" \
+      "restrict,command=\"$FORCED_COMMAND\" $deploy_type $deploy_blob deployer"
+    log "Authorized deploy key for $DEPLOYER_USER (deploy/redeploy only; forced command $FORCED_COMMAND)"
+  fi
+
+  if [[ -n "$admin_type" ]]; then
+    upsert_authorized_key "$auth_dir" "$auth_file" "$admin_type" "$admin_blob" \
+      "restrict,command=\"$ADMIN_FORCED_COMMAND\" $admin_type $admin_blob deployer-admin"
+    log "Authorized admin key for $DEPLOYER_USER (forced command $ADMIN_FORCED_COMMAND)"
+  else
+    log "No admin SSH key supplied (--admin-ssh-key or DEPLOYER_ADMIN_SSH_PUBLIC_KEY); preserving existing admin entries"
+  fi
 }
 
 pull_image() {
@@ -508,6 +504,7 @@ start_controller() {
     --env-file "$CONTROLLER_ENV_FILE" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v /root/.docker:/root/.docker:ro \
+    -v "$TOKEN_FILE:$TOKEN_FILE:ro" \
     -v "$DATA_DIR:$DATA_DIR" \
     "$CONTROLLER_IMAGE" >/dev/null
 
@@ -515,7 +512,7 @@ start_controller() {
 
   local ready=0 state
   for ((i = 0; i < 60; i++)); do
-    if "$NODE_BIN" -e 'fetch("http://127.0.0.1:8787/status").then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))' >/dev/null 2>&1; then
+    if curl -fsS --max-time 5 http://127.0.0.1:8787/status >/dev/null 2>&1; then
       ready=1
       break
     fi
@@ -540,11 +537,9 @@ main() {
   ensure_deployer_network
   ensure_paths
   ensure_user
-  ensure_node
-  install_apply_script
-  install_secrets_cli
-  install_state_cli
+  ensure_host_tools
   write_token
+  install_sudoers_rule
   install_ssh_key
   start_controller
   log "Bootstrap complete"
@@ -552,10 +547,11 @@ main() {
   log "  deployer-api network: $DEPLOYER_API_NETWORK (attachable)"
   log "  runner image:         $RUNNER_IMAGE"
   log "  data dir:             $DATA_DIR"
-  log "  token file:           $TOKEN_FILE (0600, owner $DEPLOYER_USER)"
-  log "  ssh user:             $DEPLOYER_USER (forced command $FORCED_COMMAND)"
-  log "  secrets CLI:          $SECRETS_WRAPPER_PATH (reads $TOKEN_FILE)"
-  log "  state CLI:            $STATE_WRAPPER_PATH (reads $TOKEN_FILE)"
+  log "  token file:           $TOKEN_FILE (0600, owner $DEPLOYER_USER; mounted read-only in controller)"
+  log "  ssh user:             $DEPLOYER_USER (deploy command: $FORCED_COMMAND)"
+  log "  admin SSH command:    $ADMIN_FORCED_COMMAND"
+  log "  sudoers rules:        $SUDOERS_FILE (restricted to container deployer-apply and deployer-admin)"
+  log "  container CLIs:       docker exec $CONTAINER_NAME deployer-apply|deployer-admin|deployer-secrets|deployer-state"
   log "Next: configure DNS and GitHub Actions secrets, then push a deploy package."
 }
 

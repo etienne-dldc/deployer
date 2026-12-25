@@ -45,6 +45,14 @@ WORKDIR /app
 
 COPY --from=build /app/packages/controller/dist ./dist
 
+# CLI entrypoints live inside the controller image. They use the image's Node
+# runtime and talk to the controller over loopback; no host Node or scripts are
+# required.
+COPY --chmod=0755 scripts/apply.mjs /usr/local/bin/deployer-apply
+COPY --chmod=0755 scripts/admin.mjs /usr/local/bin/deployer-admin
+COPY --chmod=0755 scripts/secrets-cli.mjs /usr/local/bin/deployer-secrets
+COPY --chmod=0755 scripts/state-cli.mjs /usr/local/bin/deployer-state
+
 EXPOSE 8787
 VOLUME ["/app/.deployer"]
 
