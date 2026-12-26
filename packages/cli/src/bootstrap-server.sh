@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Bootstrap or update a Linux host for @dldc/deployer.
+# Remote bootstrap payload for `deployer bootstrap --host <host>`.
 #
-# Run as root (usually via sudo). Safe to re-run: existing data, tokens and
-# unrelated authorized_keys entries are preserved unless explicitly overridden.
+# This file is streamed over SSH stdin to bash (or `sudo -n bash`) by the
+# deployer CLI; it is not a standalone installer and is never installed on the
+# host. Safe to re-run: existing data, tokens and unrelated authorized_keys
+# entries are preserved unless explicitly overridden.
 set -euo pipefail
 
 DEPLOYER_USER="${DEPLOYER_USER:-deployer}"
@@ -37,10 +39,19 @@ die() {
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap-server.sh [options]
+Deployer bootstrap remote payload (streamed over SSH by the CLI).
 
-Bootstraps Docker Swarm, secrets, the SSH deploy transport, and the deployer
-controller on this Linux host. Re-running updates the controller in place.
+Run this from your workstation instead of invoking this file directly:
+
+  npx @dldc/deployer-cli bootstrap --host <host> [options]
+
+The CLI handles SSH login, key creation, prerequisite checks, copying only the
+public keys to a temporary directory, streaming this payload to bash (or sudo -n
+bash), cleanup, and next-step instructions.
+
+This payload bootstraps Docker Swarm, the controller data/token setup, the SSH
+deploy transport, and the deployer controller on the Linux host. Re-running
+updates the controller in place.
 
 The deployer CLI entrypoints (deployer-apply, deployer-admin, deployer-secrets,
 deployer-state) are baked into the controller image and run inside the
@@ -52,13 +63,24 @@ place config.json in /root/.docker). Bootstrap creates /root/.docker (0700)
 and mounts it read-only into the controller, which forwards matching auth when
 pulling images and creating/updating Swarm services.
 
-Options:
+Remote options (normally passed by the CLI):
   --ssh-key <public-key>      SSH public key allowed to run deploy/redeploy only
   --ssh-key-file <path>       Read the deploy SSH public key from a file
   --admin-ssh-key <key>       SSH public key allowed to run secrets/state admin
                               commands through deployer-admin (use a separate key)
   --admin-ssh-key-file <path> Read the admin SSH public key from a file
   --user <name>               SSH deploy user (default: deployer)
+  --controller-image <image>  Controller image
+                              (default: ghcr.io/etienne-dldc/deployer:latest)
+  --runner-image <image>      Runner image
+                              (default: ghcr.io/etienne-dldc/deployer-runner-base:latest)
+  --data-dir <path>           Controller data dir (default: /root/deployer-data)
+  --log-max-size <size>       Max size per Docker json-file log (default: 10m)
+  --log-max-files <n>         Max rotated Docker json-file logs (default: 3)
+  --storage-roots <paths>     Comma-separated absolute allowed host storage roots
+                              for ctx.storage (default: /src/data)
+  --swarm-advertise-addr <addr> Passed to `docker swarm init --advertise-addr`
+  --skip-pull                 Use already-local images instead of pulling
   -h, --help                  Show this help
 
 Environment:
@@ -111,6 +133,45 @@ parse_args() {
         [[ $# -ge 2 ]] || die "--user needs a value"
         DEPLOYER_USER="$2"
         shift 2
+        ;;
+      --controller-image)
+        [[ $# -ge 2 ]] || die "--controller-image needs a value"
+        CONTROLLER_IMAGE="$2"
+        shift 2
+        ;;
+      --runner-image)
+        [[ $# -ge 2 ]] || die "--runner-image needs a value"
+        RUNNER_IMAGE="$2"
+        shift 2
+        ;;
+      --data-dir)
+        [[ $# -ge 2 ]] || die "--data-dir needs a value"
+        DATA_DIR="$2"
+        shift 2
+        ;;
+      --log-max-size)
+        [[ $# -ge 2 ]] || die "--log-max-size needs a value"
+        LOG_MAX_SIZE="$2"
+        shift 2
+        ;;
+      --log-max-files)
+        [[ $# -ge 2 ]] || die "--log-max-files needs a value"
+        LOG_MAX_FILES="$2"
+        shift 2
+        ;;
+      --storage-roots)
+        [[ $# -ge 2 ]] || die "--storage-roots needs a value"
+        STORAGE_ROOTS="$2"
+        shift 2
+        ;;
+      --swarm-advertise-addr)
+        [[ $# -ge 2 ]] || die "--swarm-advertise-addr needs a value"
+        DEPLOYER_SWARM_ADVERTISE_ADDR="$2"
+        shift 2
+        ;;
+      --skip-pull)
+        DEPLOYER_SKIP_PULL="1"
+        shift
         ;;
       -h | --help)
         usage
@@ -234,7 +295,7 @@ ensure_user() {
 
 ensure_host_tools() {
   command -v curl >/dev/null 2>&1 ||
-    die "curl is required for bootstrap health checks and the curl | bash installer"
+    die "curl is required for bootstrap health checks; install curl and re-run"
 
   SUDO_BIN="$(command -v sudo 2>/dev/null || true)"
   [[ -n "$SUDO_BIN" && "$SUDO_BIN" == /* ]] ||
@@ -259,7 +320,7 @@ install_sudoers_rule() {
   install -d -m 755 /etc/sudoers.d
   tmp="$(mktemp /etc/sudoers.d/deployer-apply.XXXXXX)"
   {
-    printf '# Managed by deployer bootstrap-server.sh.\n'
+    printf '# Managed by deployer bootstrap (CLI).\n'
     printf '# Allows %s only to run the containerized deployer-apply and deployer-admin forced commands.\n' "$DEPLOYER_USER"
     printf 'Defaults:%s env_keep += "SSH_ORIGINAL_COMMAND"\n' "$DEPLOYER_USER"
     printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOYER_USER" "$rule_deploy"

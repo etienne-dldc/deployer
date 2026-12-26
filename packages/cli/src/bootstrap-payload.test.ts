@@ -4,28 +4,51 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const scriptPath = fileURLToPath(new URL("./bootstrap-server.sh", import.meta.url));
-const dockerfilePath = fileURLToPath(new URL("../Dockerfile", import.meta.url));
+const dockerfilePath = fileURLToPath(new URL("../../../Dockerfile", import.meta.url));
 const workflowPath = fileURLToPath(
-  new URL("../.github/workflows/docker-publish.yml", import.meta.url),
+  new URL("../../../.github/workflows/docker-publish.yml", import.meta.url),
 );
 
-describe("bootstrap-server.sh", () => {
+describe("bootstrap-server.sh payload", () => {
   it("passes a bash syntax check", () => {
     expect(() => execFileSync("bash", ["-n", scriptPath])).not.toThrow();
   });
 
-  it("prints usage without running as root", () => {
+  it("describes CLI invocation and streams usage without running as root", () => {
     const output = execFileSync("bash", [scriptPath, "--help"], { encoding: "utf8" });
-    expect(output).toContain("Usage: bootstrap-server.sh");
+    expect(output).toContain("npx @dldc/deployer-cli bootstrap --host <host>");
+    expect(output).toContain("streamed over SSH by the CLI");
     expect(output).toContain("DEPLOYER_SSH_PUBLIC_KEY");
     expect(output).toContain("--admin-ssh-key");
     expect(output).toContain("--admin-ssh-key-file");
+    expect(output).toContain("--controller-image");
+    expect(output).toContain("--runner-image");
+    expect(output).toContain("--data-dir");
+    expect(output).toContain("--skip-pull");
     expect(output).toContain("DEPLOYER_ADMIN_SSH_PUBLIC_KEY");
+    expect(output).not.toContain("bootstrap-server.sh");
+    expect(output).not.toContain("curl | bash");
     expect(output).not.toContain("DEPLOYER_NODE_VERSION");
     expect(output).not.toContain("DEPLOYER_NODE_BASE_URL");
     expect(output).not.toContain("DEPLOYER_APPLY_SCRIPT_URL");
     expect(output).not.toContain("DEPLOYER_SECRETS_SCRIPT_URL");
     expect(output).not.toContain("DEPLOYER_STATE_SCRIPT_URL");
+  });
+
+  it("accepts CLI-passed configuration flags without a token argv flag", async () => {
+    const script = await readFile(scriptPath, "utf8");
+    expect(script).toContain("--controller-image)");
+    expect(script).toContain('CONTROLLER_IMAGE="$2"');
+    expect(script).toContain("--runner-image)");
+    expect(script).toContain('RUNNER_IMAGE="$2"');
+    expect(script).toContain("--data-dir)");
+    expect(script).toContain("--log-max-size)");
+    expect(script).toContain("--log-max-files)");
+    expect(script).toContain("--storage-roots)");
+    expect(script).toContain("--swarm-advertise-addr)");
+    expect(script).toContain("--skip-pull)");
+    expect(script).not.toContain("--token");
+    expect(script).not.toContain("bootstrap-server.sh");
   });
 
   it("does not install Node.js or deployer scripts on the host", async () => {

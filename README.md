@@ -80,89 +80,147 @@ Rules enforced by both the CLI and the controller:
 
 ## Install on a fresh server
 
-SSH into the fresh Linux server as a user with root access (`sudo`) and run the
-bootstrap script directly from GitHub on that server; no repository checkout is
-needed for installation. Bootstrap prepares the host, pulls the images, and
-starts the controller. It does not install Docker Engine itself: install Docker
-Engine and make sure the daemon is running first (for example with
-`curl -fsSL https://get.docker.com | sh`), then run the bootstrap script.
+Run the bootstrap command from your own workstation; nothing needs to be
+checked out or downloaded on the server. The CLI connects over SSH, checks the
+host, copies only public keys to a temporary directory, streams the bundled
+bootstrap payload to bash over SSH stdin, removes the temporary directory, and
+prints the CI/secrets setup instructions:
+
+```sh
+npx @dldc/deployer-cli bootstrap --host <host>
+```
+
+`--host` may include the SSH login user (`root@host` or `admin@host`); by
+default bootstrap connects as `root`. Use `--identity <path>` to select the
+SSH private key for that root/admin login; when omitted, your SSH config/agent
+is used. The root/admin login key is only used to connect and is never copied
+to the server or added to `authorized_keys`.
+
+Bootstrap prepares the host, pulls the images, and starts the controller. It
+does not install Docker Engine itself: install Docker Engine and make sure the
+daemon is running before bootstrapping.
 
 ### Prerequisites
 
-- A Linux host with root access (`sudo`), Docker Engine installed and running,
-  and `ssh` access for deployments. Bootstrap initializes a Swarm manager when
-  Swarm is inactive and exits with instructions if Docker is missing or the
-  daemon is stopped; it refuses to continue on a Swarm worker node. No host
-  Node.js runtime is needed or installed: the deployer CLI entrypoints
-  (`deployer-apply`, `deployer-admin`, `deployer-secrets`, `deployer-state`)
-  live inside the controller container image.
-- `curl` for bootstrap health checks and the `curl | bash` install command.
-- `sudo` and `visudo` for the restricted sudoers rules used by the SSH forced
-  commands. Bootstrap adds `/etc/sudoers.d/deployer-apply`, which allows the
-  deploy user to run only `docker exec -i -e SSH_ORIGINAL_COMMAND
-  deployer-controller deployer-apply` and `docker exec -i -e
-  SSH_ORIGINAL_COMMAND deployer-controller deployer-admin` as root; the deploy
-  user is not added to the `docker` group and cannot run arbitrary Docker
-  commands.
-- Outbound access to `ghcr.io` for the images, and to
-  `raw.githubusercontent.com` when installing by streaming the bootstrap script
-  from GitHub. Registry credentials can be configured with `docker login`
-  before or after bootstrap (bootstrap mounts `/root/.docker` read-only).
-- An SSH public key for CI deploy/redeploy access, supplied with
-  `--ssh-key <public-key>`, `--ssh-key-file <path>`, or
-  `DEPLOYER_SSH_PUBLIC_KEY`. It installs the public key used by the forced SSH
-  deploy transport for the CLI (`deployer deploy`/`deployer redeploy`),
-  typically the CI/deployer key. The public key must be a single line. It is
-  optional and can be added later by rerunning bootstrap; without one, existing
-  `authorized_keys` is preserved, and if there are none bootstrap warns that
-  the deploy transport is not configured.
-- A separate SSH public key for admin access (`deployer secrets`/`deployer
-  state`), supplied with `--admin-ssh-key <public-key>`,
-  `--admin-ssh-key-file <path>`, or `DEPLOYER_ADMIN_SSH_PUBLIC_KEY`. The admin
-  key is restricted to the containerized `deployer-admin` forced command; it
-  is optional if you only deploy, and existing admin entries are preserved when
-  omitted. The deploy and admin keys must be different: the deploy key cannot
-  run `secrets` or `state`, and the admin key cannot run `deploy` or `redeploy`.
+- A Linux host reachable over `ssh`. The CLI checks the connection first, then
+  verifies Linux, root or passwordless `sudo`, Docker Engine installed and its
+  daemon running, `curl`, `sudo`, and `visudo` before copying anything. Missing
+  prerequisites fail with a clear fix-it message; Docker is never installed
+  automatically. If you connect as a non-root user, passwordless `sudo` is
+  required and bootstrap runs the remote payload with `sudo -n bash`.
+  Bootstrap initializes a Swarm manager when Swarm is inactive and refuses to
+  continue on a Swarm worker node. No host Node.js runtime is needed or
+  installed: the deployer CLI entrypoints (`deployer-apply`, `deployer-admin`,
+  `deployer-secrets`, `deployer-state`) live inside the controller container
+  image.
+- `curl` on the host for bootstrap health checks.
+- `sudo` and `visudo` on the host for the restricted sudoers rules used by the
+  SSH forced commands. Bootstrap adds `/etc/sudoers.d/deployer-apply`, which
+  allows the deploy user to run only `docker exec -i -e
+  SSH_ORIGINAL_COMMAND deployer-controller deployer-apply` and `docker exec -i
+  -e SSH_ORIGINAL_COMMAND deployer-controller deployer-admin` as root; the
+  deploy user is not added to the `docker` group and cannot run arbitrary
+  Docker commands.
+- Outbound access to `ghcr.io` on the server for the images. Registry
+  credentials can be configured with `docker login` before or after bootstrap
+  (bootstrap mounts `/root/.docker` read-only).
+- Three separate SSH key roles:
+  - **Root/admin login key (local only, unchanged):** the key SSH uses to
+    connect as root or a sudo-capable user (`--identity`, or SSH config/agent).
+    It is never copied to the host, installed in `authorized_keys`, or printed
+    in instructions.
+  - **Deploy key (CI-only):** a key pair for the deployer SSH transport
+    (`deployer deploy`/`deployer redeploy`). Its public key is copied to the
+    host and installed with the restricted `deployer-apply` forced command.
+    Only its private key and the host belong in CI; the admin key must never be
+    stored in CI.
+  - **Admin key (local-only):** a separate key pair for `deployer secrets` and
+    `deployer state`. Its public key is copied to the host and restricted to
+    the containerized `deployer-admin` forced command; its private key stays on
+    your workstation and is never put in CI. The deploy and admin keys must be
+    different: the deploy key cannot run `secrets` or `state`, and the admin
+    key cannot run `deploy` or `redeploy`.
+- Deploy and admin key paths: `--deploy-key <path>` (default
+  `~/.ssh/deployer`, or `DEPLOY_KEY` when set to a key file path) and `--admin-key <path>`
+  (default `~/.ssh/deployer-admin`, or `DEPLOY_ADMIN_KEY` when set). When
+  running interactively in a TTY and a path is not supplied, the CLI prompts
+  for it with that default; non-interactive runs use the defaults. If the
+  private key does not exist, bootstrap creates an ed25519 key with
+  `ssh-keygen` (`deployer-deploy` / `deployer-admin` comments) and creates its
+  parent directory safely. If the private key exists but its `.pub` is
+  missing, bootstrap derives the public key with `ssh-keygen -y`. Existing keys
+  are never overwritten, and bootstrap rejects the same path or same public
+  key for both roles.
 
 ### Bootstrap the server
 
-SSH into the server and run the bootstrap script directly from `main`:
+Run the CLI from your workstation (interactive or non-interactive):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
-  | sudo bash -s -- \
-      --ssh-key "$(cat ~/.ssh/deployer.pub)" \
-      --admin-ssh-key "$(cat ~/.ssh/deployer-admin.pub)"
+# interactive: prompts for key paths with ~/.ssh/deployer and
+# ~/.ssh/deployer-admin defaults, then creates missing keys
+npx @dldc/deployer-cli bootstrap --host <host>
+
+# non-interactive with explicit host, root login key, and key paths
+npx @dldc/deployer-cli bootstrap \
+  --host root@<host> \
+  --identity ~/.ssh/id_ed25519 \
+  --deploy-key ~/.ssh/deployer \
+  --admin-key ~/.ssh/deployer-admin
 ```
 
-`--ssh-key` installs the public key used by the forced SSH deploy transport for
-the CLI (`deployer deploy`/`deployer redeploy`), typically the CI/deployer key.
-Use `--ssh-key-file <path>` instead of `--ssh-key` to read the public key from a
-file on the server. Both keys are optional: omit `--ssh-key` to bootstrap now
-and rerun bootstrap later with `--ssh-key` or `--ssh-key-file`, and omit
-`--admin-ssh-key` on deploy-only hosts (bootstrap warns only when no key is
-configured and there are no existing `authorized_keys`).
+Bootstrap copies only the two `.pub` files (never private keys or the root
+login key) into a remote temporary directory with mode `700`, streams the
+bundled payload to `bash -s --` (or `sudo -n bash -s --`) with the temporary
+public-key paths and configuration options, and removes the temporary
+directory on both success and failure. Nothing is installed on the host besides
+the controller setup described below; deployer CLI code comes from the
+controller image.
 
-`--admin-ssh-key` (or `--admin-ssh-key-file`, or
-`DEPLOYER_ADMIN_SSH_PUBLIC_KEY`) installs the separate key used by
-`npx @dldc/deployer-cli secrets …` and `state …`; it must not be the same key
-as the deploy key. Bootstrap rejects a key supplied for both roles, writes each
-key's restricted `authorized_keys` entry with its own forced command, and
-preserves unrelated existing entries. Bootstrap installs no host helper
-scripts; all deployer CLI code comes from the controller image.
+Supported options and environment equivalents:
 
-When passing environment overrides through `sudo`, use `sudo env NAME=value …`
-or `sudo -E`, since sudo resets the environment by default. For example, with
-an explicit token:
+- `--host <host>` / `DEPLOY_HOST` (required, optionally `user@host`).
+- `--user <user>` for the bootstrap SSH login (default `root`, or the user in
+  `user@host`; `DEPLOY_USER` is only for deploy/redeploy/admin SSH commands and
+  does not change bootstrap's login user); `--identity <path>`; `--port <port>` /
+  `DEPLOY_PORT`.
+- `--deploy-key <path>` / `DEPLOY_KEY`, `--admin-key <path>` /
+  `DEPLOY_ADMIN_KEY`.
+- `--controller-image <image>` / `DEPLOYER_CONTROLLER_IMAGE` and
+  `--runner-image <image>` / `DEPLOYER_RUNNER_IMAGE` to pin images.
+- `--deploy-user <name>` / `DEPLOYER_USER` (default `deployer`),
+  `--data-dir <path>` / `DEPLOYER_DATA_DIR` (default `/root/deployer-data`),
+  `--log-max-size <size>` / `DEPLOYER_LOG_MAX_SIZE`,
+  `--log-max-files <n>` / `DEPLOYER_LOG_MAX_FILES`,
+  `--storage-roots <paths>` / `DEPLOYER_STORAGE_ROOTS`,
+  `--swarm-advertise-addr <addr>` / `DEPLOYER_SWARM_ADVERTISE_ADDR`, and
+  `--skip-pull` / `DEPLOYER_SKIP_PULL=1`.
+- `DEPLOYER_TOKEN` in the local environment sets/rotates the controller bearer
+  token; it is streamed inside the payload over SSH stdin and is never placed
+  in argv. Bootstrap never prints the token.
+
+On success the CLI prints concise next steps: what to put in CI (only
+`DEPLOY_HOST` and the private deploy key contents as a secret, for example a
+GitHub Actions secret such as `DEPLOYER_SSH_KEY` or workflow-specific names;
+write it to a file on the runner and pass `--identity <file>`, or set
+`DEPLOY_KEY` to that file path — `DEPLOY_KEY` is a path, not raw key contents;
+never put the admin key in CI), deploy/redeploy examples using `DEPLOY_KEY` as
+a local key path, admin secrets/state examples such as:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
-  | sudo env DEPLOYER_TOKEN=change-me bash -s -- --ssh-key-file ~/.ssh/deployer.pub
+DEPLOY_HOST=<host> DEPLOY_ADMIN_KEY=~/.ssh/deployer-admin \
+  npx @dldc/deployer-cli secrets list
+DEPLOY_HOST=<host> DEPLOY_ADMIN_KEY=~/.ssh/deployer-admin \
+  npx @dldc/deployer-cli state backups list
 ```
+
+and reminders to point DNS at the host, open SSH/HTTP/HTTPS for your reverse
+proxy, run `docker login` for private registries, and push the deploy
+repository.
 
 ### What bootstrap creates and starts
 
-The script is idempotent and:
+The bootstrap payload is idempotent and:
 
 - verifies Docker, initializes a Swarm manager with
   `docker swarm init --task-history-limit 1` when inactive, and leaves an active
@@ -176,7 +234,7 @@ The script is idempotent and:
   missing bind mount source directories automatically), `/etc/deployer`, and
   `/root/.docker` (`0700`) for host registry credentials;
 - creates the deploy user (default `deployer`, override with
-  `DEPLOYER_USER` or `--user`) with a home directory and `/bin/bash`;
+  `DEPLOYER_USER` or `--deploy-user`) with a home directory and `/bin/bash`;
 - installs validated `/etc/sudoers.d/deployer-apply` rules permitting that
   user to run only the containerized forced commands
   `docker exec -i -e SSH_ORIGINAL_COMMAND deployer-controller deployer-apply`
@@ -227,9 +285,10 @@ sudo docker network inspect deployer-api --format '{{range .Containers}}{{.Name}
 # deployer-controller
 ```
 
-Bootstrap stores the generated bearer token at `/etc/deployer/token` and
-finishes with a `Bootstrap complete` summary. Configure DNS/GitHub Actions and
-run the first deploy as described in
+Bootstrap stores the generated bearer token at `/etc/deployer/token` and the
+remote payload finishes with a `Bootstrap complete` summary; the CLI then
+prints the CI/secrets next steps. Configure DNS/GitHub Actions and run the
+first deploy as described in
 [First deploy, missing secrets, redeploy](#first-deploy-missing-secrets-redeploy).
 
 ### Install the latest version and upgrade
@@ -240,25 +299,22 @@ Bootstrap defaults to the moving `latest` tags:
 - runner base: `ghcr.io/etienne-dldc/deployer-runner-base:latest`
 
 The Docker workflow publishes `latest` from the default `main` branch and
-immutable `major.minor.patch` tags from `v*` release tags (currently `0.14.0`,
-so `ghcr.io/etienne-dldc/deployer:0.14.0` and
-`ghcr.io/etienne-dldc/deployer-runner-base:0.14.0` are available). Bootstrap
+immutable `major.minor.patch` tags from `v*` release tags (currently `0.15.0`,
+so `ghcr.io/etienne-dldc/deployer:0.15.0` and
+`ghcr.io/etienne-dldc/deployer-runner-base:0.15.0` are available). Bootstrap
 pulls the configured images on every run unless `DEPLOYER_SKIP_PULL=1` is set,
 so a fresh install with defaults pulls the current `latest` images. With
 `DEPLOYER_SKIP_PULL=1`, both configured images must already exist locally;
 bootstrap fails if either is missing instead of pulling.
 
-There are no image CLI flags; override the images with
-`DEPLOYER_CONTROLLER_IMAGE` and/or `DEPLOYER_RUNNER_IMAGE` environment
-variables. To install the exact current release instead of the moving `latest`
-tag on the server:
+Pin images with `--controller-image` and `--runner-image` (or the
+`DEPLOYER_CONTROLLER_IMAGE` and `DEPLOYER_RUNNER_IMAGE` environment variables).
+To install the exact current release instead of the moving `latest` tag:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/etienne-dldc/deployer/main/scripts/bootstrap-server.sh \
-  | sudo env \
-      DEPLOYER_CONTROLLER_IMAGE=ghcr.io/etienne-dldc/deployer:0.14.0 \
-      DEPLOYER_RUNNER_IMAGE=ghcr.io/etienne-dldc/deployer-runner-base:0.14.0 \
-      bash -s -- --ssh-key "$(cat ~/.ssh/deployer.pub)"
+npx @dldc/deployer-cli bootstrap --host <host> \
+  --controller-image ghcr.io/etienne-dldc/deployer:0.15.0 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.0
 ```
 
 The selected runner image is written to `/etc/deployer/controller.env` on each
@@ -266,16 +322,17 @@ run, so rerunning bootstrap without overrides returns both images to `latest`.
 
 To upgrade:
 
-- **Rerun bootstrap (controller and runner images):**
-  rerun the same bootstrap command on the server. It replaces the controller
-  container in place, pulls the configured images, and preserves deploy data,
-  tokens and SSH keys. Pass pinned image variables to upgrade to a specific
-  release such as `0.14.0`. Upgrading an existing host to admin CLI access
-  requires an image that includes `/usr/local/bin/deployer-admin` and rerunning
-  bootstrap with the admin key (`--admin-ssh-key`, `--admin-ssh-key-file`, or
-  `DEPLOYER_ADMIN_SSH_PUBLIC_KEY`), which installs the admin forced command and
-  sudoers rule. Deploy-only hosts continue to work without an admin key, and
-  existing restricted `authorized_keys` entries are preserved.
+- **Rerun CLI bootstrap (controller and runner images):**
+  rerun the same `npx @dldc/deployer-cli bootstrap --host <host>` command from
+  your workstation. It replaces the controller container in place, pulls the
+  configured images, and preserves deploy data, tokens and SSH keys. Pass
+  `--controller-image` / `--runner-image` (or the environment variables) to
+  upgrade to a specific release such as `0.15.0`. Upgrading an existing host
+  to admin CLI access requires an image that includes
+  `/usr/local/bin/deployer-admin` and rerunning bootstrap with the admin key
+  (`--admin-key` or `DEPLOY_ADMIN_KEY`), which installs the admin forced
+  command and sudoers rule. Deploy-only hosts continue to work without an admin
+  key, and existing restricted `authorized_keys` entries are preserved.
 - **Update through the web UI (controller only):** the Overview **Controller
   version** card checks GHCR for the highest exact semver release tag and offers
   **Update to `<version>`** when the managed controller is older. Confirm it to
@@ -306,16 +363,23 @@ key, so the deploy key cannot run `secrets` or `state`.
 
 ### First deploy, missing secrets, redeploy
 
-1. Prerequisites the script cannot automate: point DNS records at the host, open
+1. Prerequisites bootstrap cannot automate: point DNS records at the host, open
    SSH and HTTP/HTTPS ports for your reverse proxy, run
    `docker login <registry>` as root on the host for every private registry the
    deploy uses (bootstrap mounts `/root/.docker` read-only into the controller,
    which forwards matching auth to pulls and Swarm services), and configure
-   GitHub Actions secrets/variables. For example, a deploy repo can use
-   `DEPLOY_HOST_DEV` and `DEPLOYER_SSH_KEY_DEV` for one environment and
-   `DEPLOY_HOST_PROD` and `DEPLOYER_SSH_KEY_PROD` for another (the private key
-   must match the public key given to bootstrap), or the generic `DEPLOY_HOST`
-   (variable) and `DEPLOYER_SSH_KEY` (secret).
+   GitHub Actions secrets/variables. CI should receive only `DEPLOY_HOST` and
+   the private deploy key contents as a secret (for example a GitHub Actions
+   secret such as `DEPLOYER_SSH_KEY`, or workflow-specific names); never put
+   the admin key in CI. Write the secret to a file on the runner and pass
+   `--identity <file>` to the CLI, or set `DEPLOY_KEY` to that file path
+   (`DEPLOY_KEY` is a path to a key file, not raw private-key contents). For
+   example, a deploy repo can use `DEPLOY_HOST_DEV` and `DEPLOYER_SSH_KEY_DEV`
+   for one environment and `DEPLOY_HOST_PROD` and `DEPLOYER_SSH_KEY_PROD` for
+   another (the private key must match the public key installed by bootstrap),
+   or the generic `DEPLOY_HOST` variable and `DEPLOYER_SSH_KEY` secret.
+   Workflow-specific names work as long as they are mapped to `--host` and
+   `--identity` (or `DEPLOY_HOST` and `DEPLOY_KEY` pointing at the key file).
 2. Push the deploy repository. CI builds/packs and calls the CLI; the controller
    commits the package and runs the isolated runner. A first deploy that
    declares secrets is expected to fail with `missing required secrets`; the
@@ -339,7 +403,7 @@ key, so the deploy key cannot run `secrets` or `state`.
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.14.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.15.0 redeploy \
      --message "after secrets"
    ```
 
@@ -623,9 +687,13 @@ and exits with the remote status. `redeploy` sends no file and runs the remote
 `redeploy <message>` action; its message defaults to `manual redeploy` when
 neither `--message` nor `DEPLOY_MESSAGE` is set. `--message`, `--host`,
 `--user`, `--identity`, `--port` and `--dry-run` are available; `DEPLOY_HOST`,
-`DEPLOY_USER`, `DEPLOY_KEY`, `DEPLOY_PORT` and `DEPLOY_MESSAGE` are the
-environment equivalents. The controller host and key are the only
-configuration.
+`DEPLOY_USER`, `DEPLOY_KEY` (a path to the SSH private key file, not raw key
+contents), `DEPLOY_PORT` and `DEPLOY_MESSAGE` are the environment equivalents.
+The controller host and key are the only configuration. To prepare a fresh host from this machine, run
+`npx @dldc/deployer-cli bootstrap --host <host>`; its additional options and
+environment equivalents (`DEPLOY_ADMIN_KEY`, `DEPLOYER_CONTROLLER_IMAGE`,
+`DEPLOYER_RUNNER_IMAGE`, and related bootstrap settings) are documented under
+[Bootstrap the server](#bootstrap-the-server).
 
 The controller then:
 
@@ -673,8 +741,8 @@ forms: `deploy <message>` reads the package from stdin and posts it to
 `/api/redeploy`. It is baked into the controller image as
 `/usr/local/bin/deployer-apply`; bootstrap's SSH forced command invokes it via
 the restricted sudoers-backed `docker exec`, so no host Node.js or script is
-needed. Existing hosts must rerun bootstrap to switch from the old host wrapper
-to the containerized entrypoint.
+needed. Existing hosts must rerun `npx @dldc/deployer-cli bootstrap --host <host>`
+to switch from an old host wrapper to the containerized entrypoint.
 
 ### Deploy run history
 
@@ -712,9 +780,9 @@ active runs are never removed and corrupt run directories are ignored.
 Docker logs for managed Swarm services, `ctx.job.run` containers and deploy run
 containers use the `json-file` driver with bounded rotation (`DEPLOYER_LOG_MAX_SIZE`
 and `DEPLOYER_LOG_MAX_FILES`, default 10 MiB x 3 files). Deploy code can override
-per-service values through `ServiceConfig.logging`. `scripts/bootstrap-server.sh`
-also applies the same log options to the controller container and persists both
-settings in `/etc/deployer/controller.env`. Logs may contain deployment output
+per-service values through `ServiceConfig.logging`. The bootstrap payload (run
+by `deployer bootstrap`) also applies the same log options to the controller
+container and persists both settings in `/etc/deployer/controller.env`. Logs may contain deployment output
 or sensitive values; protect the data directory and `/api/graph/*` accordingly.
 
 ## Disk maintenance
@@ -1048,7 +1116,7 @@ validated semver, and constructs the target image itself as
 - Self-update is only available when the controller runs as the managed Docker
   container (`deployer-controller` by default, overridable with
   `DEPLOYER_CONTROLLER_CONTAINER`) carrying the `com.deployer.managed=true`
-  label (set by `scripts/bootstrap-server.sh`), and the process hostname
+  label (set by the deployer bootstrap payload), and the process hostname
   matches that container. Local dev, tests, a missing Docker socket, a missing
   container, or `DEPLOYER_UPDATE_DISABLED=true` reports `enabled: false` with a
   clear `disabledReason`; status and start do not fail unexpectedly.
@@ -1067,11 +1135,12 @@ validated semver, and constructs the target image itself as
 - **First rollout is manual:** the helper runs `node dist/main.mjs
   update-worker` from the *current* controller image. A controller image built
   before this feature does not have that command, so the first install of a
-  self-update-capable controller must still use `bootstrap-server.sh` (or an
-  equivalent manual container replacement). Likewise, admin CLI access requires
+  self-update-capable controller must still use
+  `npx @dldc/deployer-cli bootstrap --host <host>` (or an equivalent manual
+  container replacement). Likewise, admin CLI access requires
   an image containing `/usr/local/bin/deployer-admin` (and `deployer-secrets`,
-  `deployer-state`); rerun bootstrap with the admin key when upgrading an older
-  host to pick up those entrypoints and the admin sudoers rule. Deploy-only
+  `deployer-state`); rerun CLI bootstrap with the admin key when upgrading an
+  older host to pick up those entrypoints and the admin sudoers rule. Deploy-only
   hosts continue working without the admin key. Later updates replace the
   controller image and therefore its baked-in entrypoints, and preserve the
   container's token mount.
@@ -1171,7 +1240,7 @@ generic `ctx.state`; it is internal to deploy runs.
 ### Host state CLI
 
 Use the `state` subcommands of `@dldc/deployer-cli` from your workstation with
-the admin SSH key installed by bootstrap:
+the admin SSH key installed by `deployer bootstrap` (local-only; never in CI):
 
 ```sh
 export DEPLOY_HOST=<host>
@@ -1187,10 +1256,11 @@ npx @dldc/deployer-cli state schedule clear
 ```
 
 Every command accepts `--host`, `--user`, `--identity`, `--port` and
-`--dry-run`, with `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_PORT`
-as environment equivalents. For `secrets` and `state`, `--identity` takes
-precedence, then `DEPLOY_ADMIN_KEY`, then `DEPLOY_KEY`, then your SSH config;
-use the dedicated admin key, not the deploy key. The CLI builds a restricted
+`--dry-run`, with `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` (a path to the SSH
+private key file) and `DEPLOY_PORT` as environment equivalents. For `secrets`
+and `state`, `--identity` takes precedence, then `DEPLOY_ADMIN_KEY`, then
+`DEPLOY_KEY`, then your SSH config; use the dedicated admin key, not the
+deploy key. The CLI builds a restricted
 `state <base64url(JSON argv)>` command, runs `ssh` with streamed
 stdin/stdout/stderr, and preserves the remote exit code. `--dry-run` prints the
 `ssh` invocation and the base64url payload without connecting. Run
@@ -1344,8 +1414,8 @@ unknown groups or names on the editing routes are `404`, each with
 ### Host secrets CLI
 
 Use the `secrets` subcommands of `@dldc/deployer-cli` from your workstation
-with the admin SSH key installed by bootstrap; the deploy key is rejected for
-these commands:
+with the admin SSH key installed by `deployer bootstrap` (local-only; never in
+CI); the deploy key is rejected for these commands:
 
 ```sh
 export DEPLOY_HOST=<host>
@@ -1359,9 +1429,10 @@ npx @dldc/deployer-cli secrets restore <file|->
 ```
 
 Every command accepts `--host`, `--user`, `--identity`, `--port` and
-`--dry-run`, with `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` and `DEPLOY_PORT`
-as environment equivalents. For `secrets` and `state`, `--identity` takes
-precedence, then `DEPLOY_ADMIN_KEY`, then `DEPLOY_KEY`, then your SSH config.
+`--dry-run`, with `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KEY` (a path to the SSH
+private key file) and `DEPLOY_PORT` as environment equivalents. For `secrets`
+and `state`, `--identity` takes precedence, then `DEPLOY_ADMIN_KEY`, then
+`DEPLOY_KEY`, then your SSH config.
 Pass `--identity ~/.ssh/deployer-admin` instead of setting
 `DEPLOY_ADMIN_KEY` when you prefer flags. The CLI runs `ssh` with streamed
 stdin/stdout/stderr and preserves the remote exit code; `--dry-run` shows the
@@ -1580,7 +1651,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.14.0 && git push origin v0.14.0
+git tag v0.15.0 && git push origin v0.15.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1588,8 +1659,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.14.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.14.0 --help
+npm view @dldc/deployer-cli@0.15.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.15.0 --help
 npm audit signatures
 ```
 
@@ -1607,7 +1678,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.14.0` for both packages with provenance.
+`0.15.0` for both packages with provenance.
 
 ## Design
 

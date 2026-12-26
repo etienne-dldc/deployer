@@ -35,7 +35,33 @@ export interface AdminOptions extends CommonOptions {
   admin: AdminCommand;
 }
 
-export type CliOptions = DeployOptions | RedeployOptions | AdminOptions;
+export const DEFAULT_CONTROLLER_IMAGE = "ghcr.io/etienne-dldc/deployer:latest";
+export const DEFAULT_RUNNER_IMAGE = "ghcr.io/etienne-dldc/deployer-runner-base:latest";
+
+/** Options parsed from the command line and environment for `bootstrap`. */
+export interface BootstrapOptions {
+  host: string;
+  user: string;
+  identity?: string;
+  port?: number;
+  deployKey?: string;
+  adminKey?: string;
+  controllerImage: string;
+  runnerImage: string;
+  deployUser: string;
+  dataDir?: string;
+  logMaxSize?: string;
+  logMaxFiles?: string;
+  storageRoots?: string;
+  swarmAdvertiseAddr?: string;
+  skipPull: boolean;
+}
+
+export interface BootstrapCommand extends Partial<CommonOptions> {
+  bootstrap: BootstrapOptions;
+}
+
+export type CliOptions = DeployOptions | RedeployOptions | AdminOptions | BootstrapCommand;
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -55,6 +81,7 @@ export class HelpRequested extends Error {
 export const USAGE = `usage:
   deployer deploy <package.tgz> [options]
   deployer redeploy [options]
+  deployer bootstrap --host <host> [options]
   deployer secrets list [--json] [options]
   deployer secrets set <group> <name> [options]
   deployer secrets generate <group> <name> [options]
@@ -72,6 +99,11 @@ export const USAGE = `usage:
 package is built. Building and packing belong to the deploy repository.
 \`redeploy\` sends no package: it asks the controller to apply the last stored
 package again without a build.
+\`bootstrap\` prepares a fresh Linux host from this machine over SSH: it creates
+or reuses the deploy and admin SSH key pairs, checks SSH access and server
+prerequisites, copies only the public keys to a temporary directory, streams the
+server bootstrap payload, removes the temporary directory, and prints CI/secrets
+setup instructions. The root/admin SSH login key is never copied or installed.
 \`secrets\` and \`state\` run the containerized admin CLIs over SSH and require an
 admin key. \`secrets set\` streams stdin; \`secrets restore\` reads a local file
 (or stdin for "-") and streams it; \`secrets backup [file]\` prints to stdout or
@@ -80,12 +112,42 @@ writes the local file on success (mode 0600).
 options:
   --message <text>    message recorded in the deploy history
                       (redeploy default: manual redeploy)
-  --host <host>       host running the controller (or DEPLOY_HOST)
-  --user <user>       ssh user (default: deployer, or DEPLOY_USER)
+  --host <host>       host running the controller (or DEPLOY_HOST); for bootstrap
+                      the SSH host, optionally user@host
+  --user <user>       ssh user (deploy/redeploy/admin default: deployer, or
+                      DEPLOY_USER; bootstrap default: root, or the user@ in host;
+                      DEPLOY_USER does not affect bootstrap)
   --identity <path>   ssh private key (deploy/redeploy: DEPLOY_KEY; secrets/state:
-                      DEPLOY_ADMIN_KEY, then DEPLOY_KEY, else ssh config)
+                      DEPLOY_ADMIN_KEY, then DEPLOY_KEY, else ssh config;
+                      bootstrap: root/admin SSH login key, default ssh config/agent)
   --port <port>       ssh port (default: 22, or DEPLOY_PORT)
   --dry-run           print the command instead of sending
+  --deploy-key <path> bootstrap deploy key path (default: ~/.ssh/deployer, or
+                      DEPLOY_KEY if set); created if missing, never overwritten
+  --admin-key <path>  bootstrap admin key path (default: ~/.ssh/deployer-admin, or
+                      DEPLOY_ADMIN_KEY if set); created if missing, never overwritten
+  --controller-image <image>
+                      bootstrap controller image (default:
+                      ghcr.io/etienne-dldc/deployer:latest, or
+                      DEPLOYER_CONTROLLER_IMAGE)
+  --runner-image <image>
+                      bootstrap runner image (default:
+                      ghcr.io/etienne-dldc/deployer-runner-base:latest, or
+                      DEPLOYER_RUNNER_IMAGE)
+  --deploy-user <name> bootstrap SSH deploy user created on the host (default:
+                      deployer, or DEPLOYER_USER)
+  --data-dir <path>   bootstrap controller data dir (default: /root/deployer-data,
+                      or DEPLOYER_DATA_DIR)
+  --log-max-size <size> bootstrap max Docker json-file log size (default: 10m, or
+                      DEPLOYER_LOG_MAX_SIZE)
+  --log-max-files <n> bootstrap max rotated Docker json-file logs (default: 3, or
+                      DEPLOYER_LOG_MAX_FILES)
+  --storage-roots <paths> bootstrap allowed ctx.storage roots (or
+                      DEPLOYER_STORAGE_ROOTS)
+  --swarm-advertise-addr <addr> bootstrap docker swarm init advertise address (or
+                      DEPLOYER_SWARM_ADVERTISE_ADDR)
+  --skip-pull         bootstrap uses local images instead of pulling (or
+                      DEPLOYER_SKIP_PULL=1)
   --at <iso>          state record-backup/record-restore event timestamp
   --label <text>      state record-backup/record-restore label
   --reference <text>  state record-backup/record-restore reference
@@ -109,6 +171,9 @@ export function parseArgs(rawArgv: string[], env: NodeJS.ProcessEnv): CliOptions
   }
   if (command === "secrets" || command === "state") {
     return parseAdminArgs(command, args, env);
+  }
+  if (command === "bootstrap") {
+    return { bootstrap: parseBootstrapArgs(args, env) };
   }
 
   let file: string | undefined;
@@ -184,6 +249,119 @@ export function parseArgs(rawArgv: string[], env: NodeJS.ProcessEnv): CliOptions
   };
 
   return file === undefined ? common : { file, ...common };
+}
+
+function parseBootstrapArgs(rawArgs: string[], env: NodeJS.ProcessEnv): BootstrapOptions {
+  let host = env.DEPLOY_HOST;
+  let userFlag: string | undefined;
+  let identity: string | undefined;
+  let port = parsePort(env.DEPLOY_PORT);
+  let deployKey = envValue(env.DEPLOY_KEY);
+  let adminKey = envValue(env.DEPLOY_ADMIN_KEY);
+  let controllerImage = envValue(env.DEPLOYER_CONTROLLER_IMAGE) ?? DEFAULT_CONTROLLER_IMAGE;
+  let runnerImage = envValue(env.DEPLOYER_RUNNER_IMAGE) ?? DEFAULT_RUNNER_IMAGE;
+  let deployUser = envValue(env.DEPLOYER_USER) ?? "deployer";
+  let dataDir = envValue(env.DEPLOYER_DATA_DIR);
+  let logMaxSize = envValue(env.DEPLOYER_LOG_MAX_SIZE);
+  let logMaxFiles = envValue(env.DEPLOYER_LOG_MAX_FILES);
+  let storageRoots = envValue(env.DEPLOYER_STORAGE_ROOTS);
+  let swarmAdvertiseAddr = envValue(env.DEPLOYER_SWARM_ADVERTISE_ADDR);
+  let skipPull = env.DEPLOYER_SKIP_PULL === "1";
+
+  for (let index = 0; index < rawArgs.length; index += 1) {
+    const arg = rawArgs[index] ?? "";
+    switch (arg) {
+      case "--host":
+        host = nextBootstrapValue(rawArgs, ++index, "--host");
+        break;
+      case "--user":
+        userFlag = nextBootstrapValue(rawArgs, ++index, "--user");
+        break;
+      case "--identity":
+        identity = nextBootstrapValue(rawArgs, ++index, "--identity");
+        break;
+      case "--port":
+        port = parsePort(nextBootstrapValue(rawArgs, ++index, "--port"));
+        break;
+      case "--deploy-key":
+        deployKey = nextBootstrapValue(rawArgs, ++index, "--deploy-key");
+        break;
+      case "--admin-key":
+        adminKey = nextBootstrapValue(rawArgs, ++index, "--admin-key");
+        break;
+      case "--controller-image":
+        controllerImage = nextBootstrapValue(rawArgs, ++index, "--controller-image");
+        break;
+      case "--runner-image":
+        runnerImage = nextBootstrapValue(rawArgs, ++index, "--runner-image");
+        break;
+      case "--deploy-user":
+        deployUser = nextBootstrapValue(rawArgs, ++index, "--deploy-user");
+        break;
+      case "--data-dir":
+        dataDir = nextBootstrapValue(rawArgs, ++index, "--data-dir");
+        break;
+      case "--log-max-size":
+        logMaxSize = nextBootstrapValue(rawArgs, ++index, "--log-max-size");
+        break;
+      case "--log-max-files":
+        logMaxFiles = nextBootstrapValue(rawArgs, ++index, "--log-max-files");
+        break;
+      case "--storage-roots":
+        storageRoots = nextBootstrapValue(rawArgs, ++index, "--storage-roots");
+        break;
+      case "--swarm-advertise-addr":
+        swarmAdvertiseAddr = nextBootstrapValue(rawArgs, ++index, "--swarm-advertise-addr");
+        break;
+      case "--skip-pull":
+        skipPull = true;
+        break;
+      case "-h":
+      case "--help":
+        throw new HelpRequested();
+      default:
+        if (arg.startsWith("-")) {
+          throw new UsageError(`unknown option: ${arg}\n\n${USAGE}`);
+        }
+        throw new UsageError(`unexpected argument: ${arg}\n\n${USAGE}`);
+    }
+  }
+
+  const target = splitUser(host);
+  if (target.host === undefined || target.host === "") {
+    throw new UsageError("missing host: pass --host or set DEPLOY_HOST");
+  }
+  const resolvedUser = userFlag ?? target.user ?? "root";
+  if (resolvedUser.trim() === "") {
+    throw new UsageError("invalid ssh user: cannot be empty");
+  }
+  if (controllerImage.trim() === "") {
+    throw new UsageError("--controller-image cannot be empty");
+  }
+  if (runnerImage.trim() === "") {
+    throw new UsageError("--runner-image cannot be empty");
+  }
+  if (deployUser.trim() === "") {
+    throw new UsageError("--deploy-user cannot be empty");
+  }
+
+  return {
+    host: target.host,
+    user: resolvedUser,
+    ...(identity === undefined || identity === "" ? {} : { identity }),
+    ...(port === undefined ? {} : { port }),
+    ...(deployKey === undefined || deployKey === "" ? {} : { deployKey }),
+    ...(adminKey === undefined || adminKey === "" ? {} : { adminKey }),
+    controllerImage,
+    runnerImage,
+    deployUser,
+    ...(dataDir === undefined ? {} : { dataDir }),
+    ...(logMaxSize === undefined ? {} : { logMaxSize }),
+    ...(logMaxFiles === undefined ? {} : { logMaxFiles }),
+    ...(storageRoots === undefined ? {} : { storageRoots }),
+    ...(swarmAdvertiseAddr === undefined ? {} : { swarmAdvertiseAddr }),
+    skipPull,
+  };
 }
 
 function parseAdminArgs(tool: AdminTool, rawArgs: string[], env: NodeJS.ProcessEnv): AdminOptions {
@@ -466,6 +644,14 @@ function nextValue(args: string[], index: number, flag: string): string {
     throw new UsageError(`${flag} needs a value`);
   }
 
+  return value;
+}
+
+function nextBootstrapValue(args: string[], index: number, flag: string): string {
+  const value = nextValue(args, index, flag);
+  if (value === "") {
+    throw new UsageError(`${flag} needs a value`);
+  }
   return value;
 }
 

@@ -25,12 +25,22 @@ export interface SshAdminOptions {
   batch: boolean;
 }
 
-interface SshConnectionOptions {
+export interface SshConnectionOptions {
   host: string;
   user: string;
   identity?: string;
   port?: number;
   batch: boolean;
+}
+
+export interface SshRemoteOptions extends SshConnectionOptions {
+  /** Remote command passed verbatim as a single ssh argument. */
+  remoteCommand: string;
+}
+
+/** Build the ssh argument list for an arbitrary remote command. */
+export function sshRemoteArgs(options: SshRemoteOptions): string[] {
+  return [...sshConnectionArgs(options), `${options.user}@${options.host}`, options.remoteCommand];
 }
 
 /**

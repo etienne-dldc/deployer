@@ -24,6 +24,7 @@ import {
   type AdminOptions,
   type CliOptions,
 } from "./args.ts";
+import { runBootstrap } from "./bootstrap.ts";
 import { sshAdminArgs, sshArgs } from "./ssh.ts";
 
 export interface SshChild {
@@ -53,6 +54,10 @@ export interface CliDependencies {
   ) => Promise<void>;
   rename?: (oldPath: string, newPath: string) => Promise<void>;
   unlink?: (path: string) => Promise<void>;
+  fileExists?: (path: string) => Promise<boolean>;
+  mkdir?: (path: string, options?: { recursive?: boolean; mode?: number }) => Promise<unknown>;
+  prompt?: (question: string, defaultValue: string) => Promise<string>;
+  homeDir?: string;
   spawn?: SpawnSsh;
   stdinIsTTY?: boolean | undefined;
   errorLog?: (message: string) => void;
@@ -64,9 +69,12 @@ export interface CliDependencies {
  *
  * `deploy` validates an already-built package and streams it to the controller
  * over SSH. `redeploy` sends no file and asks the controller to apply the last
- * stored package again. `secrets`/`state` run the containerized admin CLIs over
- * SSH using a separately authorized admin key. Building, bundling and packing
- * belong to the deploy repository; this process never installs anything.
+ * stored package again. `bootstrap` prepares a fresh Linux host over SSH from
+ * this machine (local keys, prerequisite checks, streaming the remote bootstrap
+ * payload, cleanup, next-step instructions). `secrets`/`state` run the
+ * containerized admin CLIs over SSH using a separately authorized admin key.
+ * Building, bundling and packing belong to the deploy repository; this process
+ * never installs anything locally besides SSH key generation via ssh-keygen.
  */
 export async function main(
   argv: string[],
@@ -91,6 +99,21 @@ export async function main(
       return 2;
     }
     throw error;
+  }
+
+  if ("bootstrap" in options) {
+    return runBootstrap(options.bootstrap, env, {
+      spawn: spawnSsh,
+      readFile,
+      stdinIsTTY: dependencies.stdinIsTTY ?? Boolean(process.stdin.isTTY),
+      outLog: logOut,
+      errorLog: logError,
+      ...(dependencies.writeFile === undefined ? {} : { writeFile: dependencies.writeFile }),
+      ...(dependencies.fileExists === undefined ? {} : { fileExists: dependencies.fileExists }),
+      ...(dependencies.mkdir === undefined ? {} : { mkdir: dependencies.mkdir }),
+      ...(dependencies.prompt === undefined ? {} : { prompt: dependencies.prompt }),
+      ...(dependencies.homeDir === undefined ? {} : { homeDir: dependencies.homeDir }),
+    });
   }
 
   if ("admin" in options) {

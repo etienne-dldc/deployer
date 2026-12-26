@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-workspace",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "private": true,
   "description": "Monorepo for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
   "keywords": [
@@ -23,13 +23,14 @@
   "scripts": {
     "dev": "tsx watch packages/controller/src/main.ts",
     "dev:web": "pnpm --filter @dldc/deployer-web dev",
-    "build": "rm -rf build packages/sdk/dist packages/controller/dist packages/cli/dist packages/web/dist && vp pack && pnpm copy:schema && pnpm build:web",
+    "build": "rm -rf build packages/sdk/dist packages/controller/dist packages/cli/dist packages/web/dist && vp pack && pnpm copy:schema && pnpm copy:cli-payload && pnpm build:web",
     "build:sdk": "vp pack -F sdk",
     "build:controller": "vp pack -F controller && pnpm copy:schema",
-    "build:cli": "vp pack -F cli",
+    "build:cli": "vp pack -F cli && pnpm copy:cli-payload",
     "build:harness": "vp pack -F harness",
     "build:web": "pnpm --filter @dldc/deployer-web build",
     "copy:schema": "cp packages/api/src/graph.ts packages/controller/dist/graph.ts && cp packages/api/src/public.ts packages/controller/dist/public.ts",
+    "copy:cli-payload": "cp packages/cli/src/bootstrap-server.sh packages/cli/dist/bootstrap-server.sh",
     "pack:sdk": "pnpm build:sdk && mkdir -p build/sdk && cd packages/sdk && npm pack --pack-destination ../../build/sdk",
     "pack:cli": "pnpm build:cli && mkdir -p build/cli && cd packages/cli && npm pack --pack-destination ../../build/cli",
     "publish:sdk": "pnpm build:sdk && cd packages/sdk && npm publish --access public",
@@ -44,7 +45,6 @@
     "base:build": "pnpm build:harness && docker build -f docker/runner-base/Dockerfile -t deployer-runner-base:dev .",
     "docker:build": "docker build -t ghcr.io/etienne-dldc/deployer:dev .",
     "web:docker:build": "docker build -f docker/web/Dockerfile -t ghcr.io/etienne-dldc/deployer-web:dev .",
-    "bootstrap:server": "bash scripts/bootstrap-server.sh",
     "deploy": "tsx packages/cli/src/main.ts deploy",
     "deployer": "tsx packages/cli/src/main.ts"
   },
