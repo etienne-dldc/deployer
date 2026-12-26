@@ -78,10 +78,9 @@ export async function ensureBindMountSources(
   docker: Docker,
   runnerImage: string,
   sources: readonly string[],
-  ensured: Set<string>,
   logging?: LoggingDefaults,
 ): Promise<void> {
-  const pending = sources.filter((source) => !ensured.has(source));
+  const pending = [...new Set(sources)];
   if (pending.length === 0) return;
 
   try {
@@ -114,10 +113,6 @@ export async function ensureBindMountSources(
     throw new Error(
       `failed to create bind mount source directories on the host (${pending.join(", ")}): ${errorText(error)}`,
     );
-  }
-
-  for (const source of pending) {
-    ensured.add(source);
   }
 }
 

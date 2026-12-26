@@ -56,7 +56,6 @@ export interface JobManagerOptions {
  * logged, and the container is removed in `finally` even on failure/timeout.
  */
 export function createJobManager(docker: Docker, managerOptions: JobManagerOptions): JobManager {
-  const ensuredBindSources = new Set<string>();
   const loggingDefaults = resolveLoggingDefaults(managerOptions.loggingDefaults);
   const maxTimeoutMs = managerOptions.maxTimeoutMs ?? 600_000;
 
@@ -73,7 +72,6 @@ export function createJobManager(docker: Docker, managerOptions: JobManagerOptio
         docker,
         managerOptions.runnerImage,
         bindSources,
-        ensuredBindSources,
         loggingDefaults,
       );
       await ensureImageAvailable(docker, options.image, managerOptions.dockerAuth);

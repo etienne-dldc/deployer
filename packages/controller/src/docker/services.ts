@@ -63,7 +63,6 @@ export function createServiceManager(
 ): ServiceManager {
   const files = new ServiceFileStore(rootDir);
   const loggingDefaults = resolveLoggingDefaults(options.loggingDefaults);
-  const ensuredBindSources = new Set<string>();
   const networkNameById = new Map<string, string>();
   const knownNetworkNames = new Set<string>();
   const checkedNetworkTargets = new Set<string>();
@@ -125,7 +124,6 @@ export function createServiceManager(
       docker,
       options.runnerImage,
       bindMountSources(config.mounts),
-      ensuredBindSources,
       loggingDefaults,
     );
   }
@@ -262,6 +260,9 @@ export function createServiceManager(
       if (otherFieldsEqual && sameTargets && filesChanged) {
         if (liveVersion !== version) {
           throw new ServiceVersionConflictError(name, version);
+        }
+        if (!hasReload) {
+          await ensureServiceBindMountSources(config);
         }
         await files.write(name, config.files, config.reload);
         if (hasReload) {

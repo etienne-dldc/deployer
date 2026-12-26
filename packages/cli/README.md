@@ -68,8 +68,8 @@ npx @dldc/deployer-cli bootstrap \
   --identity ~/.ssh/id_ed25519 \
   --deploy-key ~/.ssh/deployer \
   --admin-key ~/.ssh/deployer-admin \
-  --controller-image ghcr.io/etienne-dldc/deployer:0.15.0 \
-  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.0
+  --controller-image ghcr.io/etienne-dldc/deployer:0.15.1 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.1
 ```
 
 ## Deploy and admin commands

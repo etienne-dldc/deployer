@@ -521,6 +521,142 @@ describe("createServiceManager", () => {
     expect(events).toEqual(["start", "wait", "remove", "update"]);
   });
 
+  it("re-ensures bind mount sources before create and later updates after a previous success", async () => {
+    const desired: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      mounts: [{ type: "bind", source: "/src/data/app", target: "/data" }],
+    };
+    const helperCreates: Docker.ContainerCreateOptions[] = [];
+    const events: string[] = [];
+    let currentSpec: Docker.ServiceSpec | undefined;
+    let version = 0;
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options as Docker.ContainerCreateOptions);
+          events.push("helper");
+        },
+        onCreate: (options) => {
+          currentSpec = options as Docker.ServiceSpec;
+          version = 4;
+          events.push("create");
+        },
+        onUpdate: (options) => {
+          currentSpec = options as Docker.ServiceSpec;
+          version += 1;
+          events.push("update");
+        },
+        inspect: () => ({
+          Spec: currentSpec ?? {
+            TaskTemplate: { ContainerSpec: { Image: "nginx" } },
+            Mode: { Replicated: { Replicas: 1 } },
+          },
+          Version: { Index: version },
+        }),
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.create("web", desired)).resolves.toEqual({ version: 4 });
+    expect(helperCreates).toHaveLength(1);
+
+    // The directory may be removed and recreated with mode 0755 externally;
+    // every service update must invoke the idempotent mkdir/chmod helper again.
+    await expect(manager.update("web", { ...desired, replicas: 2 }, 4)).resolves.toEqual({
+      version: 5,
+    });
+    expect(helperCreates).toHaveLength(2);
+    for (const create of helperCreates) {
+      expect(create.Cmd).toEqual([
+        "sh",
+        "-c",
+        'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+        "sh",
+        "/host/src/data/app",
+      ]);
+    }
+    expect(events).toEqual(["helper", "create", "helper", "update"]);
+  });
+
+  it("re-ensures bind mount sources before a forced file-only update roll", async () => {
+    const target = "/etc/app/config.yaml";
+    const initial: ServiceConfig = {
+      image: "nginx",
+      replicas: 1,
+      mounts: [{ type: "bind", source: "/src/data/files", target: "/data" }],
+      files: [{ target, content: "a: 1\n" }],
+    };
+    const store = new ServiceFileStore(rootDir);
+    await store.write("web", initial.files, initial.reload);
+    const initialSpec = toSwarm(initial, { filesDirectory: store.filesDirectory("web") });
+    const next: ServiceConfig = {
+      ...initial,
+      files: [{ target, content: "a: 2\n" }],
+    };
+
+    let liveSpec: Docker.ServiceSpec = initialSpec;
+    let version = 5;
+    const helperCreates: Docker.ContainerCreateOptions[] = [];
+    const events: string[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options as Docker.ContainerCreateOptions);
+          events.push("helper");
+        },
+        inspect: () => ({ Spec: liveSpec, Version: { Index: version } }),
+        onUpdate: () => {
+          events.push("update");
+          liveSpec = toSwarm(next, { filesDirectory: store.filesDirectory("web") });
+          version = 6;
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await expect(manager.update("web", next, 5)).resolves.toEqual({ version: 6 });
+    expect(helperCreates).toHaveLength(1);
+    expect(helperCreates[0]?.Cmd).toEqual([
+      "sh",
+      "-c",
+      'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+      "sh",
+      "/host/src/data/files",
+    ]);
+    expect(events).toEqual(["helper", "update"]);
+  });
+
+  it("creates nested bind mount source directories before creating a service", async () => {
+    const helperCreates: Docker.ContainerCreateOptions[] = [];
+    const manager = createServiceManager(
+      fakeDocker({
+        createContainer: (options) => {
+          helperCreates.push(options as Docker.ContainerCreateOptions);
+        },
+      }),
+      rootDir,
+      managerOptions,
+    );
+
+    await manager.create("web", {
+      image: "nginx",
+      replicas: 1,
+      mounts: [{ type: "bind", source: "/src/data/agent/uploads", target: "/uploads" }],
+    });
+
+    expect(helperCreates).toHaveLength(1);
+    expect(helperCreates[0]?.Cmd).toEqual([
+      "sh",
+      "-c",
+      'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+      "sh",
+      "/host/src/data/agent/uploads",
+    ]);
+  });
+
   it("does not run the bind directory helper for no mounts or volume/file mounts", async () => {
     const helperCreates: unknown[] = [];
     const manager = createServiceManager(

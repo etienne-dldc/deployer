@@ -271,6 +271,60 @@ describe("createJobManager", () => {
     expect(fake.events.slice(-4)).toEqual(["job-attach", "job-start", "job-wait", "job-remove"]);
   });
 
+  it("re-ensures bind mount sources before every job, even after a previous success", async () => {
+    const fake = fakeDocker({ imageExists: true });
+    const job = createJobManager(fake.docker, { runnerImage: RUNNER_IMAGE });
+    const withBind: JobRunOptions = {
+      ...baseOptions,
+      mounts: [{ type: "bind", source: "/src/data/restore", target: "/restore" }],
+    };
+
+    await job.run(withBind, context());
+    expect(fake.helperCreates).toHaveLength(1);
+
+    // The host directory may be deleted and recreated with wrong (0755)
+    // permissions between runs. The next job must run the idempotent
+    // mkdir/chmod helper again instead of trusting the earlier success.
+    await job.run(withBind, context());
+
+    expect(fake.helperCreates).toHaveLength(2);
+    for (const create of fake.helperCreates) {
+      expect(create.Cmd).toEqual([
+        "sh",
+        "-c",
+        'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+        "sh",
+        "/host/src/data/restore",
+      ]);
+    }
+    expect(fake.events.filter((event) => event === "helper-create")).toHaveLength(2);
+  });
+
+  it("ensures nested bind mount source paths before running a job", async () => {
+    const fake = fakeDocker({ imageExists: true });
+    const job = createJobManager(fake.docker, { runnerImage: RUNNER_IMAGE });
+
+    await job.run(
+      {
+        ...baseOptions,
+        mounts: [{ type: "bind", source: "/src/data/agent/uploads", target: "/uploads" }],
+      },
+      context(),
+    );
+
+    expect(fake.helperCreates).toHaveLength(1);
+    expect(fake.helperCreates[0]?.Cmd).toEqual([
+      "sh",
+      "-c",
+      'mkdir -p -m 0777 "$@" && chmod 0777 "$@"',
+      "sh",
+      "/host/src/data/agent/uploads",
+    ]);
+    expect(fake.jobCreate?.HostConfig?.Mounts).toEqual([
+      { Type: "bind", Source: "/src/data/agent/uploads", Target: "/uploads" },
+    ]);
+  });
+
   it("uses a local image without pulling it", async () => {
     const fake = fakeDocker({ imageExists: true });
     const job = createJobManager(fake.docker, { runnerImage: RUNNER_IMAGE });

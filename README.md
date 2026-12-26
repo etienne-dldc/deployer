@@ -299,9 +299,9 @@ Bootstrap defaults to the moving `latest` tags:
 - runner base: `ghcr.io/etienne-dldc/deployer-runner-base:latest`
 
 The Docker workflow publishes `latest` from the default `main` branch and
-immutable `major.minor.patch` tags from `v*` release tags (currently `0.15.0`,
-so `ghcr.io/etienne-dldc/deployer:0.15.0` and
-`ghcr.io/etienne-dldc/deployer-runner-base:0.15.0` are available). Bootstrap
+immutable `major.minor.patch` tags from `v*` release tags (currently `0.15.1`,
+so `ghcr.io/etienne-dldc/deployer:0.15.1` and
+`ghcr.io/etienne-dldc/deployer-runner-base:0.15.1` are available). Bootstrap
 pulls the configured images on every run unless `DEPLOYER_SKIP_PULL=1` is set,
 so a fresh install with defaults pulls the current `latest` images. With
 `DEPLOYER_SKIP_PULL=1`, both configured images must already exist locally;
@@ -313,8 +313,8 @@ To install the exact current release instead of the moving `latest` tag:
 
 ```sh
 npx @dldc/deployer-cli bootstrap --host <host> \
-  --controller-image ghcr.io/etienne-dldc/deployer:0.15.0 \
-  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.0
+  --controller-image ghcr.io/etienne-dldc/deployer:0.15.1 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.1
 ```
 
 The selected runner image is written to `/etc/deployer/controller.env` on each
@@ -327,7 +327,7 @@ To upgrade:
   your workstation. It replaces the controller container in place, pulls the
   configured images, and preserves deploy data, tokens and SSH keys. Pass
   `--controller-image` / `--runner-image` (or the environment variables) to
-  upgrade to a specific release such as `0.15.0`. Upgrading an existing host
+  upgrade to a specific release such as `0.15.1`. Upgrading an existing host
   to admin CLI access requires an image that includes
   `/usr/local/bin/deployer-admin` and rerunning bootstrap with the admin key
   (`--admin-key` or `DEPLOY_ADMIN_KEY`), which installs the admin forced
@@ -403,7 +403,7 @@ key, so the deploy key cannot run `secrets` or `state`.
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.15.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.15.1 redeploy \
      --message "after secrets"
    ```
 
@@ -1651,7 +1651,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.15.0 && git push origin v0.15.0
+git tag v0.15.1 && git push origin v0.15.1
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1659,8 +1659,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.15.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.15.0 --help
+npm view @dldc/deployer-cli@0.15.1 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.15.1 --help
 npm audit signatures
 ```
 
@@ -1678,7 +1678,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.15.0` for both packages with provenance.
+`0.15.1` for both packages with provenance.
 
 ## Design
 
