@@ -52,13 +52,16 @@ Supported bootstrap options and environment equivalents:
 | `--runner-image <image>` | `DEPLOYER_RUNNER_IMAGE` | Runner image (default `ghcr.io/etienne-dldc/deployer-runner-base:latest`) |
 | `--deploy-user <name>` | `DEPLOYER_USER` | Deploy SSH user created on the server (default `deployer`) |
 | `--data-dir <path>` | `DEPLOYER_DATA_DIR` | Controller data directory (default `/root/deployer-data`) |
+| `--env-name <name>` | `DEPLOYER_ENV_NAME` | Web UI environment name (up to 32 chars; persisted in `/etc/deployer/controller.env`) |
+| `--env-kind <kind>` | `DEPLOYER_ENV_KIND` | Environment kind: `development`, `staging`, `production`, or `custom` |
+| `--env-color <color>` | `DEPLOYER_ENV_COLOR` | Environment color: `red`, `amber`, `blue`, `green`, `gray`, `purple`, or `#rrggbb` |
 | `--log-max-size <size>` | `DEPLOYER_LOG_MAX_SIZE` | Controller `json-file` log max size (default `10m`) |
 | `--log-max-files <n>` | `DEPLOYER_LOG_MAX_FILES` | Controller `json-file` rotated files (default `3`) |
 | `--storage-roots <paths>` | `DEPLOYER_STORAGE_ROOTS` | Comma-separated allowed `ctx.storage` host roots |
 | `--swarm-advertise-addr <addr>` | `DEPLOYER_SWARM_ADVERTISE_ADDR` | Passed to `docker swarm init --advertise-addr` |
 | `--skip-pull` | `DEPLOYER_SKIP_PULL=1` | Use already-local images instead of pulling |
 
-`DEPLOYER_TOKEN` in the local environment sets or rotates the controller bearer token; it is streamed inside the payload over SSH stdin and is never placed in argv or printed. Re-run the same `deployer bootstrap --host <host>` command to upgrade the controller/runner images while preserving data, tokens, and SSH keys.
+`DEPLOYER_TOKEN` in the local environment sets or rotates the controller bearer token; it is streamed inside the payload over SSH stdin and is never placed in argv or printed. Re-run the same `deployer bootstrap --host <host>` command to upgrade the controller/runner images while preserving data, tokens, and SSH keys. Environment branding passed with `--env-name`/`--env-kind`/`--env-color` (or `DEPLOYER_ENV_NAME`/`DEPLOYER_ENV_KIND`/`DEPLOYER_ENV_COLOR`) is validated locally and by the payload and persisted in `/etc/deployer/controller.env`; rerunning without those options preserves the stored values, while passing them updates them. Without branding the web UI stays neutral (title `Deployer`, no badge or stripe).
 
 Example non-interactive bootstrap with pinned images:
 
@@ -68,8 +71,11 @@ npx @dldc/deployer-cli bootstrap \
   --identity ~/.ssh/id_ed25519 \
   --deploy-key ~/.ssh/deployer \
   --admin-key ~/.ssh/deployer-admin \
-  --controller-image ghcr.io/etienne-dldc/deployer:0.15.1 \
-  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.1
+  --controller-image ghcr.io/etienne-dldc/deployer:0.16.0 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.16.0 \
+  --env-name "Prod EU" \
+  --env-kind production \
+  --env-color red
 ```
 
 ## Deploy and admin commands

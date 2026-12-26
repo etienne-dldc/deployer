@@ -158,6 +158,7 @@ async function runController(): Promise<void> {
     () => apply.startRedeploy(),
     updates,
     storage,
+    config.environment,
   );
   const scheduler = createScheduleScheduler({
     schedule,

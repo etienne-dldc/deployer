@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
-import type { Config } from "./config.ts";
+import { defaultEnvironmentIdentity, type Config } from "./config.ts";
 import { NoDeployHistoryError } from "./pipeline/apply.ts";
 import type { ApplyHandler, RedeployHandler, ServicesApi } from "./server.ts";
 import { MAX_APPLY_BYTES, createServer } from "./server.ts";
@@ -37,6 +37,7 @@ const baseConfig: Config = {
   imagePruneAgeDays: 7,
   maintenanceIntervalMs: 21_600_000,
   storageRoots: ["/src/data"],
+  environment: defaultEnvironmentIdentity(),
 };
 
 const success: ApplyHandler = async () => ({

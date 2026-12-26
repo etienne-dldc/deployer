@@ -116,6 +116,7 @@ export const queryKeys = {
   backups: ["backups"] as const,
   schedule: ["schedule"] as const,
   updates: ["updates"] as const,
+  environment: ["environment"] as const,
   storage: ["storage"] as const,
   volumes: ["volumes"] as const,
   volumeInspection: (name: string) => ["volumes", "inspect", name] as const,
@@ -156,6 +157,11 @@ export const scheduleQueryOptions = queryOptions({
 export const updatesStatusQueryOptions = queryOptions({
   queryKey: queryKeys.updates,
   queryFn: ({ signal }) => executeQuery(graph.PublicGraph.updates.status(), { signal }),
+});
+
+export const environmentQueryOptions = queryOptions({
+  queryKey: queryKeys.environment,
+  queryFn: ({ signal }) => executeQuery(graph.PublicGraph.environment.get(), { signal }),
 });
 
 export const storageStatusQueryOptions = queryOptions({

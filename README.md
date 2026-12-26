@@ -8,7 +8,8 @@ system inside a hardened container. Every deploy is a git commit in the
 controller's history, and the package that ran is the package in that commit.
 
 To install deployer on a fresh Linux server, see
-[Install on a fresh server](#install-on-a-fresh-server).
+[Install on a fresh server](#install-on-a-fresh-server). Release history is
+documented in [CHANGELOG.md](./CHANGELOG.md).
 
 This repository is a pnpm workspace monorepo:
 
@@ -190,6 +191,9 @@ Supported options and environment equivalents:
   `--runner-image <image>` / `DEPLOYER_RUNNER_IMAGE` to pin images.
 - `--deploy-user <name>` / `DEPLOYER_USER` (default `deployer`),
   `--data-dir <path>` / `DEPLOYER_DATA_DIR` (default `/root/deployer-data`),
+  `--env-name <name>` / `DEPLOYER_ENV_NAME`, `--env-kind <kind>` /
+  `DEPLOYER_ENV_KIND`, `--env-color <color>` / `DEPLOYER_ENV_COLOR` (optional
+  UI environment identity; see [Environment branding](#environment-branding)),
   `--log-max-size <size>` / `DEPLOYER_LOG_MAX_SIZE`,
   `--log-max-files <n>` / `DEPLOYER_LOG_MAX_FILES`,
   `--storage-roots <paths>` / `DEPLOYER_STORAGE_ROOTS`,
@@ -256,7 +260,10 @@ The bootstrap payload is idempotent and:
   `/etc/deployer/token` (`0600`, owned by the deploy user, never printed), and
   writes `/etc/deployer/controller.env` (`0600`, root-only) for the controller
   with the token, data dir, runner image, port, host, Docker socket/config, log
-  rotation, and optional `DEPLOYER_STORAGE_ROOTS`;
+  rotation, optional `DEPLOYER_ENV_NAME`/`DEPLOYER_ENV_KIND`/`DEPLOYER_ENV_COLOR`
+  environment branding, and optional `DEPLOYER_STORAGE_ROOTS`; rerunning
+  bootstrap preserves existing environment branding unless overridden by flags
+  or environment variables;
 - pulls the controller and runner-base images (unless `DEPLOYER_SKIP_PULL=1`),
   replaces the `deployer-controller` container (`--restart unless-stopped`, managed label,
   json-file log rotation), attaches it to the `deployer-api` overlay, mounting
@@ -299,9 +306,9 @@ Bootstrap defaults to the moving `latest` tags:
 - runner base: `ghcr.io/etienne-dldc/deployer-runner-base:latest`
 
 The Docker workflow publishes `latest` from the default `main` branch and
-immutable `major.minor.patch` tags from `v*` release tags (currently `0.15.1`,
-so `ghcr.io/etienne-dldc/deployer:0.15.1` and
-`ghcr.io/etienne-dldc/deployer-runner-base:0.15.1` are available). Bootstrap
+immutable `major.minor.patch` tags from `v*` release tags (currently `0.16.0`,
+so `ghcr.io/etienne-dldc/deployer:0.16.0` and
+`ghcr.io/etienne-dldc/deployer-runner-base:0.16.0` are available). Bootstrap
 pulls the configured images on every run unless `DEPLOYER_SKIP_PULL=1` is set,
 so a fresh install with defaults pulls the current `latest` images. With
 `DEPLOYER_SKIP_PULL=1`, both configured images must already exist locally;
@@ -313,8 +320,8 @@ To install the exact current release instead of the moving `latest` tag:
 
 ```sh
 npx @dldc/deployer-cli bootstrap --host <host> \
-  --controller-image ghcr.io/etienne-dldc/deployer:0.15.1 \
-  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.15.1
+  --controller-image ghcr.io/etienne-dldc/deployer:0.16.0 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.16.0
 ```
 
 The selected runner image is written to `/etc/deployer/controller.env` on each
@@ -327,7 +334,7 @@ To upgrade:
   your workstation. It replaces the controller container in place, pulls the
   configured images, and preserves deploy data, tokens and SSH keys. Pass
   `--controller-image` / `--runner-image` (or the environment variables) to
-  upgrade to a specific release such as `0.15.1`. Upgrading an existing host
+  upgrade to a specific release such as `0.16.0`. Upgrading an existing host
   to admin CLI access requires an image that includes
   `/usr/local/bin/deployer-admin` and rerunning bootstrap with the admin key
   (`--admin-key` or `DEPLOY_ADMIN_KEY`), which installs the admin forced
@@ -403,7 +410,7 @@ key, so the deploy key cannot run `secrets` or `state`.
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.15.1 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.16.0 redeploy \
      --message "after secrets"
    ```
 
@@ -456,6 +463,9 @@ DEPLOYER_TOKEN=dev pnpm dev
 | `DEPLOYER_IMAGE_PRUNE_AGE_DAYS` | `7` | Unused images newer than this many days are never pruned (must be >= 1) |
 | `DEPLOYER_MAINTENANCE_INTERVAL_MS` | `21600000` | Delay between idle disk-maintenance passes (6 hours) |
 | `DEPLOYER_STORAGE_ROOTS` | `/src/data` | Comma-separated absolute host paths `ctx.storage` may measure/prune (normalized and deduped; paths must be equal to or below a root, pruning must be strictly below a root) |
+| `DEPLOYER_ENV_NAME` | unset (`Deployer`) | Optional web UI environment display name (trimmed, whitespace collapsed, max 32 characters, no control characters); fallback is the capitalized kind, or `Deployer` for custom/unconfigured |
+| `DEPLOYER_ENV_KIND` | unset (`custom`) | Optional environment kind: `development`, `staging`, `production`, or `custom` (case-insensitive); if omitted, a name exactly matching a kind infers it, otherwise `custom` |
+| `DEPLOYER_ENV_COLOR` | unset (kind default) | Optional environment color: `red`, `amber`, `blue`, `green`, `gray`, `purple`, or `#rrggbb` (case-insensitive, normalized lowercase); omitted defaults are production `red`, staging `amber`, development `blue`, custom `gray` |
 
 `DEPLOYER_DATA_DIR` must be a host path mounted at the **same** location in the
 controller and in run containers: the controller hands Swarm bind mounts of
@@ -584,6 +594,77 @@ server {
   }
 }
 ```
+
+### Environment branding
+
+The controller exposes an optional, non-secret environment identity through the
+public graph query `PublicGraph.environment.get` (`configured`, `name`, `kind`,
+`color`) and the web UI renders it on every page:
+
+- a bordered badge with the environment name next to **Deployer** in the
+  sticky header (truncated safely on narrow/mobile viewports);
+- a 4px colored stripe at the top of the header;
+- an environment-aware browser tab title (`<name> · Deployer`, for example
+  `Production · Deployer`, falling back to `Deployer`); and
+- a generated SVG favicon using the environment initial and color, injected as
+  an inline data URL — no favicon assets or build-time configuration are
+  needed. Without branding, a neutral gray `D` favicon is used.
+
+Without any `DEPLOYER_ENV_*` variables the UI looks unchanged (no badge or
+stripe, title `Deployer`, neutral favicon). Set the controller environment
+variables directly, or persist them with bootstrap flags:
+
+```sh
+# Development environment (blue default)
+DEPLOYER_TOKEN=dev \
+DEPLOYER_ENV_NAME="Local Dev" \
+DEPLOYER_ENV_KIND=development \
+DEPLOYER_ENV_COLOR=blue \
+pnpm dev
+
+# Production environment (red default, custom #rrggbb accent)
+DEPLOYER_TOKEN=... \
+DEPLOYER_ENV_NAME="Production" \
+DEPLOYER_ENV_KIND=production \
+DEPLOYER_ENV_COLOR="#b3261e" \
+node packages/controller/dist/main.mjs
+
+# Persist branding via bootstrap (flags or DEPLOYER_ENV_NAME/KIND/COLOR)
+npx @dldc/deployer-cli bootstrap --host <host> \
+  --env-name "Prod EU" \
+  --env-kind production \
+  --env-color red
+```
+
+Behavior and defaults:
+
+- `DEPLOYER_ENV_NAME`: trimmed and internal whitespace collapsed; max 32
+  characters, control characters rejected. If omitted, the name is the
+  capitalized kind (`Production`, `Staging`, `Development`), or `Deployer` for
+  custom. Invalid values fail controller startup with an explicit error.
+- `DEPLOYER_ENV_KIND`: one of `development`, `staging`, `production`, `custom`
+  (case-insensitive; invalid values fail startup). If omitted, a name exactly
+  matching a kind (`Production`, `Staging`, `Development`) infers that kind;
+  otherwise it defaults to `custom`.
+- `DEPLOYER_ENV_COLOR`: preset `red`/`amber`/`blue`/`green`/`gray`/`purple`
+  (mapped to the existing Astryx light/dark theme tokens for readable badges)
+  or a six-digit hex `#rrggbb` (normalized lowercase; badge/favicon text uses a
+  contrast-checked black or white). Omitted color defaults: production `red`,
+  staging `amber`, development `blue`, custom `gray`. Invalid values fail
+  startup.
+- Supplying only one variable still yields a complete identity: for example
+  `DEPLOYER_ENV_COLOR=blue` uses name `Deployer`, kind `custom`, blue accent;
+  `DEPLOYER_ENV_NAME=Staging` infers staging/amber; `DEPLOYER_ENV_KIND=production`
+  uses name `Production`/red.
+- Branding only colors the header badge/stripe and favicon; tables, logs and
+  the rest of the UI keep the neutral theme and remain readable. The public API
+  never exposes secrets.
+- Bootstrap flags `--env-name`, `--env-kind`, `--env-color` (or the matching
+  `DEPLOYER_ENV_*` local environment variables) are passed to the remote
+  payload and written to `/etc/deployer/controller.env` (`0600`). Rerunning
+  bootstrap without them preserves values already present in `controller.env`;
+  passing them updates the stored values. The controller container receives
+  them through `--env-file /etc/deployer/controller.env`.
 
 ### `/api/graph/*` (ts-api web transport)
 
@@ -1651,7 +1732,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.15.1 && git push origin v0.15.1
+git tag v0.16.0 && git push origin v0.16.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1659,8 +1740,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.15.1 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.15.1 --help
+npm view @dldc/deployer-cli@0.16.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.16.0 --help
 npm audit signatures
 ```
 
@@ -1678,7 +1759,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.15.1` for both packages with provenance.
+`0.16.0` for both packages with provenance.
 
 ## Design
 

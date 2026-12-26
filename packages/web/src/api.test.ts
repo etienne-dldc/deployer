@@ -138,6 +138,22 @@ describe("executeQuery / executeMutation", () => {
     });
   });
 
+  it("queries the controller environment identity through the public graph", async () => {
+    const environment = {
+      configured: true,
+      name: "Prod EU",
+      kind: "production",
+      color: "red",
+    } as const;
+    const mock = mockFetch(() => jsonResponse(environment));
+
+    await expect(executeQuery(graph.PublicGraph.environment.get())).resolves.toEqual(environment);
+    const request = mock.requests[0]!;
+    expect(request.url.pathname).toBe("/api/graph/PublicGraph.environment.get");
+    expect(request.url.search).toBe("?()");
+    expect(request.init?.method).toBe("GET");
+  });
+
   it("queries volume inspection through the public graph", async () => {
     const inspection = {
       name: "scratch",

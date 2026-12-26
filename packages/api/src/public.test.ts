@@ -39,6 +39,7 @@ describe("PublicGraph", () => {
     expect(graph.PublicGraph.schedule.clear).toBeDefined();
     expect(graph.PublicGraph.updates.status).toBeDefined();
     expect(graph.PublicGraph.updates.start).toBeDefined();
+    expect(graph.PublicGraph.environment.get).toBeDefined();
     expect(graph.PublicGraph.storage.status).toBeDefined();
     expect(graph.PublicGraph.volumes.list).toBeDefined();
     expect(graph.PublicGraph.volumes.inspect).toBeDefined();
@@ -68,6 +69,7 @@ describe("PublicGraph", () => {
     expect(kindOf(["schedule", "clear"])).toBe("mutation");
     expect(kindOf(["updates", "status"])).toBe("query");
     expect(kindOf(["updates", "start"])).toBe("mutation");
+    expect(kindOf(["environment", "get"])).toBe("query");
     expect(kindOf(["storage", "status"])).toBe("query");
     expect(kindOf(["volumes", "list"])).toBe("query");
     expect(kindOf(["volumes", "inspect"])).toBe("query");
@@ -124,6 +126,11 @@ describe("PublicGraph", () => {
     if (updates?.kind === "namespace") {
       expect(updates.children.map((child) => child.name)).toEqual(["status", "start"]);
     }
+    const environment = api.entries[0]?.children.find((child) => child.name === "environment");
+    expect(environment?.kind).toBe("namespace");
+    if (environment?.kind === "namespace") {
+      expect(environment.children.map((child) => child.name)).toEqual(["get"]);
+    }
     const storage = api.entries[0]?.children.find((child) => child.name === "storage");
     expect(storage?.kind).toBe("namespace");
     if (storage?.kind === "namespace") {
@@ -134,6 +141,7 @@ describe("PublicGraph", () => {
     if (volumes?.kind === "namespace") {
       expect(volumes.children.map((child) => child.name)).toEqual(["list", "inspect", "remove"]);
     }
+    expect(api.types.map((type) => type.name)).toContain("PublicEnvironment");
     expect(api.types.map((type) => type.name)).toContain("PublicStorageStatus");
     expect(api.types.map((type) => type.name)).toContain("PublicVolume");
     expect(api.types.map((type) => type.name)).toContain("PublicVolumeInspection");

@@ -11,7 +11,7 @@ import type {
   PublicVolume,
 } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
-import type { Config } from "./config.ts";
+import { defaultEnvironmentIdentity, type Config, type EnvironmentIdentity } from "./config.ts";
 import { BackupStore } from "./backup/store.ts";
 import { NoDeployHistoryError } from "./pipeline/apply.ts";
 import { DeployRunStore } from "./pipeline/runs.ts";
@@ -74,6 +74,7 @@ function configFor(directory: string): Config {
     imagePruneAgeDays: 7,
     maintenanceIntervalMs: 21_600_000,
     storageRoots: ["/src/data"],
+    environment: defaultEnvironmentIdentity(),
   };
 }
 
@@ -169,11 +170,15 @@ async function startGraphServer(
     startRedeploy?: () => Promise<{ runId: string }>;
     updates?: UpdatesApi;
     storage?: PublicStorageApi;
+    environment?: EnvironmentIdentity;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "deployer-public-graph-"));
   directories.push(directory);
   const config = configFor(directory);
+  if (options.environment !== undefined) {
+    config.environment = options.environment;
+  }
   const secrets = new SecretsStore(join(directory, "secrets"));
   const obsolete = new ObsoleteStore(directory);
   const runs = new DeployRunStore(directory);
@@ -203,6 +208,7 @@ async function startGraphServer(
     options.startRedeploy,
     options.updates,
     options.storage,
+    config.environment,
   );
   const server = createServer(
     config,
@@ -285,6 +291,44 @@ afterEach(async () => {
 });
 
 describe("/api/graph/* web transport", () => {
+  it("serves the configured environment identity and defaults when unconfigured", async () => {
+    const unconfigured = await startGraphServer();
+    const defaultResponse = await graphQuery(unconfigured.baseUrl, [
+      "PublicGraph",
+      "environment",
+      "get",
+    ]);
+    expect(defaultResponse.status).toBe(200);
+    expect(defaultResponse.headers.get("cache-control")).toBe("no-store");
+    expect(defaultResponse.body).toEqual({
+      configured: false,
+      name: "Deployer",
+      kind: "custom",
+      color: "gray",
+    });
+
+    const configured = await startGraphServer({
+      environment: {
+        configured: true,
+        name: "Prod EU",
+        kind: "production",
+        color: "#123abc",
+      },
+    });
+    const configuredResponse = await graphQuery(configured.baseUrl, [
+      "PublicGraph",
+      "environment",
+      "get",
+    ]);
+    expect(configuredResponse.status).toBe(200);
+    expect(configuredResponse.body).toEqual({
+      configured: true,
+      name: "Prod EU",
+      kind: "production",
+      color: "#123abc",
+    });
+  });
+
   it("serves unauthenticated service summaries and removes services", async () => {
     const { baseUrl, fake, obsolete } = await startGraphServer({
       services: [

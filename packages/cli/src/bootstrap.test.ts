@@ -333,6 +333,12 @@ describe("CLI bootstrap argument parsing and help", () => {
           "deploy",
           "--data-dir",
           "/srv/deployer",
+          "--env-name",
+          "  Prod EU  ",
+          "--env-kind",
+          "Production",
+          "--env-color",
+          "#A1B2C3",
           "--log-max-size",
           "20m",
           "--log-max-files",
@@ -357,6 +363,9 @@ describe("CLI bootstrap argument parsing and help", () => {
         runnerImage: "registry/runner:1.2.3",
         deployUser: "deploy",
         dataDir: "/srv/deployer",
+        envName: "Prod EU",
+        envKind: "production",
+        envColor: "#a1b2c3",
         logMaxSize: "20m",
         logMaxFiles: "5",
         storageRoots: "/src/data,/srv/data",
@@ -375,6 +384,9 @@ describe("CLI bootstrap argument parsing and help", () => {
         DEPLOYER_RUNNER_IMAGE: "env/runner:1",
         DEPLOYER_USER: "env-deploy-user",
         DEPLOYER_DATA_DIR: "/env/data",
+        DEPLOYER_ENV_NAME: "Staging",
+        DEPLOYER_ENV_KIND: "staging",
+        DEPLOYER_ENV_COLOR: "amber",
         DEPLOYER_LOG_MAX_SIZE: "5m",
         DEPLOYER_LOG_MAX_FILES: "2",
         DEPLOYER_STORAGE_ROOTS: "/env/root",
@@ -392,6 +404,9 @@ describe("CLI bootstrap argument parsing and help", () => {
         runnerImage: "env/runner:1",
         deployUser: "env-deploy-user",
         dataDir: "/env/data",
+        envName: "Staging",
+        envKind: "staging",
+        envColor: "amber",
         logMaxSize: "5m",
         logMaxFiles: "2",
         storageRoots: "/env/root",
@@ -430,6 +445,20 @@ describe("CLI bootstrap argument parsing and help", () => {
     expect(() => parseArgs(["bootstrap", "--host", "h", "--controller-image", ""], {})).toThrow(
       /needs a value/,
     );
+    expect(() => parseArgs(["bootstrap", "--host", "h", "--env-name", "x".repeat(33)], {})).toThrow(
+      /DEPLOYER_ENV_NAME/,
+    );
+    expect(() => parseArgs(["bootstrap", "--host", "h", "--env-name", "line\nbreak"], {})).toThrow(
+      /DEPLOYER_ENV_NAME/,
+    );
+    expect(() => parseArgs(["bootstrap", "--host", "h", "--env-kind", "qa"], {})).toThrow(
+      /DEPLOYER_ENV_KIND/,
+    );
+    for (const color of ["pink", "#abc", "#12345g", "rgb(0,0,0)"]) {
+      expect(() => parseArgs(["bootstrap", "--host", "h", "--env-color", color], {})).toThrow(
+        /DEPLOYER_ENV_COLOR/,
+      );
+    }
     expect(() => parseArgs(["bootstrap", "--help"], {})).toThrow(HelpRequested);
     expect(() => parseArgs(["bootstrap", "-h"], {})).toThrow(HelpRequested);
   });
@@ -445,6 +474,12 @@ describe("CLI bootstrap argument parsing and help", () => {
     expect(help).toContain("--controller-image");
     expect(help).toContain("DEPLOYER_CONTROLLER_IMAGE");
     expect(help).toContain("DEPLOY_ADMIN_KEY");
+    expect(help).toContain("--env-name");
+    expect(help).toContain("--env-kind");
+    expect(help).toContain("--env-color");
+    expect(help).toContain("DEPLOYER_ENV_NAME");
+    expect(help).toContain("DEPLOYER_ENV_KIND");
+    expect(help).toContain("DEPLOYER_ENV_COLOR");
   });
 });
 
@@ -864,6 +899,12 @@ describe("CLI bootstrap key copying, payload streaming and cleanup", () => {
       "deploy",
       "--data-dir",
       "/srv/deployer",
+      "--env-name",
+      "Prod EU",
+      "--env-kind",
+      "production",
+      "--env-color",
+      "#123abc",
       "--log-max-size",
       "20m",
       "--log-max-files",
@@ -894,6 +935,12 @@ describe("CLI bootstrap key copying, payload streaming and cleanup", () => {
         "'deploy'",
         "'--data-dir'",
         "'/srv/deployer'",
+        "'--env-name'",
+        "'Prod EU'",
+        "'--env-kind'",
+        "'production'",
+        "'--env-color'",
+        "'#123abc'",
         "'--log-max-size'",
         "'20m'",
         "'--log-max-files'",
@@ -923,10 +970,16 @@ describe("CLI bootstrap key copying, payload streaming and cleanup", () => {
     await fromEnv.run(bootstrapHost, {
       DEPLOYER_CONTROLLER_IMAGE: "env/controller:9",
       DEPLOYER_RUNNER_IMAGE: "env/runner:9",
+      DEPLOYER_ENV_NAME: "Staging EU",
+      DEPLOYER_ENV_KIND: "staging",
+      DEPLOYER_ENV_COLOR: "amber",
     });
     const envRemote = fromEnv.findSshCall("bash -s -- ")?.args.at(-1) ?? "";
     expect(envRemote).toContain("'env/controller:9'");
     expect(envRemote).toContain("'env/runner:9'");
+    expect(envRemote).toContain("'--env-name' 'Staging EU'");
+    expect(envRemote).toContain("'--env-kind' 'staging'");
+    expect(envRemote).toContain("'--env-color' 'amber'");
   });
 
   it("shell-quotes untrusted option values and does not interpolate them", async () => {

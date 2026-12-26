@@ -1,6 +1,14 @@
 import * as stylex from "@stylexjs/stylex";
+import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { environmentQueryOptions } from "../api.ts";
+import {
+  applyEnvironmentDocument,
+  DEFAULT_ENVIRONMENT,
+  environmentKindLabel,
+  environmentTheme,
+} from "../environment.ts";
 import { styles } from "../ui.ts";
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from "../useMediaQuery.ts";
 
@@ -14,10 +22,17 @@ export function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const environmentQuery = useQuery(environmentQueryOptions);
+  const environment = environmentQuery.data ?? DEFAULT_ENVIRONMENT;
+  const envTheme = environmentTheme(environment.color);
 
   useEffect(() => {
     setMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    applyEnvironmentDocument(environment);
+  }, [environment]);
 
   useEffect(() => {
     if (isDesktop) setMenuOpen(false);
@@ -61,13 +76,37 @@ export function AppShell() {
         Skip to main content
       </a>
       <header ref={headerRef} {...stylex.props(styles.header)}>
+        {environment.configured ? (
+          <div
+            aria-hidden="true"
+            data-environment-stripe={environment.kind}
+            {...stylex.props(styles.envStripe)}
+            style={{ backgroundColor: envTheme.stripe }}
+          />
+        ) : null}
         <div {...stylex.props(styles.headerInner)}>
-          <Link to="/" {...stylex.props(styles.brand)}>
-            <span aria-hidden="true" {...stylex.props(styles.brandMark)}>
-              D
-            </span>
-            <span>Deployer</span>
-          </Link>
+          <div {...stylex.props(styles.brandGroup)}>
+            <Link to="/" {...stylex.props(styles.brand)}>
+              <span aria-hidden="true" {...stylex.props(styles.brandMark)}>
+                D
+              </span>
+              <span>Deployer</span>
+            </Link>
+            {environment.configured ? (
+              <span
+                data-environment-badge={environment.kind}
+                title={`Environment: ${environment.name} (${environmentKindLabel(environment.kind)})`}
+                {...stylex.props(styles.envBadge)}
+                style={{
+                  backgroundColor: envTheme.badgeBackground,
+                  borderColor: envTheme.badgeBorder,
+                  color: envTheme.badgeText,
+                }}
+              >
+                {environment.name}
+              </span>
+            ) : null}
+          </div>
           {!isDesktop && (
             <button
               ref={toggleRef}

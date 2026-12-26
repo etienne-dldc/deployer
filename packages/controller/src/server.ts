@@ -95,6 +95,7 @@ export function createApp(
         undefined,
         updates,
         storage,
+        config.environment,
       ).engine;
     }
     return publicEngine;

@@ -18,6 +18,9 @@ CONTROLLER_ENV_FILE="/etc/deployer/controller.env"
 SUDOERS_FILE="/etc/sudoers.d/deployer-apply"
 SSH_PUBLIC_KEY="${DEPLOYER_SSH_PUBLIC_KEY:-}"
 ADMIN_SSH_PUBLIC_KEY="${DEPLOYER_ADMIN_SSH_PUBLIC_KEY:-}"
+ENV_NAME="${DEPLOYER_ENV_NAME:-}"
+ENV_KIND="${DEPLOYER_ENV_KIND:-}"
+ENV_COLOR="${DEPLOYER_ENV_COLOR:-}"
 LOG_MAX_SIZE="${DEPLOYER_LOG_MAX_SIZE:-10m}"
 LOG_MAX_FILES="${DEPLOYER_LOG_MAX_FILES:-3}"
 STORAGE_ROOTS="${DEPLOYER_STORAGE_ROOTS:-}"
@@ -75,6 +78,11 @@ Remote options (normally passed by the CLI):
   --runner-image <image>      Runner image
                               (default: ghcr.io/etienne-dldc/deployer-runner-base:latest)
   --data-dir <path>           Controller data dir (default: /root/deployer-data)
+  --env-name <name>           Environment display name (up to 32 chars)
+  --env-kind <kind>           Environment kind: development, staging, production,
+                              or custom
+  --env-color <color>         Environment color: red, amber, blue, green, gray,
+                              purple, or #rrggbb
   --log-max-size <size>       Max size per Docker json-file log (default: 10m)
   --log-max-files <n>         Max rotated Docker json-file logs (default: 3)
   --storage-roots <paths>     Comma-separated absolute allowed host storage roots
@@ -88,6 +96,9 @@ Environment:
   DEPLOYER_ADMIN_SSH_PUBLIC_KEY  Same as --admin-ssh-key
   DEPLOYER_USER               Same as --user
   DEPLOYER_DATA_DIR           Controller data dir (default: /root/deployer-data)
+  DEPLOYER_ENV_NAME           Same as --env-name; persisted in controller.env
+  DEPLOYER_ENV_KIND           Same as --env-kind; persisted in controller.env
+  DEPLOYER_ENV_COLOR          Same as --env-color; persisted in controller.env
   DEPLOYER_TOKEN              Set/rotate the controller bearer token; otherwise
                               generated once and kept in /etc/deployer/token
   DEPLOYER_CONTROLLER_IMAGE   Controller image
@@ -149,6 +160,21 @@ parse_args() {
         DATA_DIR="$2"
         shift 2
         ;;
+      --env-name)
+        [[ $# -ge 2 ]] || die "--env-name needs a value"
+        ENV_NAME="$2"
+        shift 2
+        ;;
+      --env-kind)
+        [[ $# -ge 2 ]] || die "--env-kind needs a value"
+        ENV_KIND="$2"
+        shift 2
+        ;;
+      --env-color)
+        [[ $# -ge 2 ]] || die "--env-color needs a value"
+        ENV_COLOR="$2"
+        shift 2
+        ;;
       --log-max-size)
         [[ $# -ge 2 ]] || die "--log-max-size needs a value"
         LOG_MAX_SIZE="$2"
@@ -194,6 +220,29 @@ validate_config() {
   [[ -n "$RUNNER_IMAGE" ]] || die "DEPLOYER_RUNNER_IMAGE cannot be empty"
   [[ -n "$LOG_MAX_SIZE" ]] || die "DEPLOYER_LOG_MAX_SIZE cannot be empty"
   [[ -n "$LOG_MAX_FILES" ]] || die "DEPLOYER_LOG_MAX_FILES cannot be empty"
+
+  if [[ -n "$ENV_NAME" ]]; then
+    if [[ "$ENV_NAME" == *[[:cntrl:]]* ]]; then
+      die "DEPLOYER_ENV_NAME must not contain control characters"
+    fi
+    ENV_NAME="$(printf '%s' "$ENV_NAME" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]][[:space:]]*/ /g')"
+    if [[ -n "$ENV_NAME" ]]; then
+      ((${#ENV_NAME} <= 32)) || die "DEPLOYER_ENV_NAME must be at most 32 characters"
+    fi
+  fi
+  if [[ -n "$ENV_KIND" ]]; then
+    ENV_KIND="$(printf '%s' "$ENV_KIND" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    case "$ENV_KIND" in
+      development | staging | production | custom) ;;
+      *) die "DEPLOYER_ENV_KIND must be development, staging, production, or custom" ;;
+    esac
+  fi
+  if [[ -n "$ENV_COLOR" ]]; then
+    ENV_COLOR="$(printf '%s' "$ENV_COLOR" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ ! "$ENV_COLOR" =~ ^(red|amber|blue|green|gray|purple|#[0-9a-f]{6})$ ]]; then
+      die "DEPLOYER_ENV_COLOR must be red, amber, blue, green, gray, purple, or #rrggbb"
+    fi
+  fi
 
   if [[ -n "$SSH_KEY_FILE" ]]; then
     [[ -r "$SSH_KEY_FILE" ]] || die "cannot read SSH public key file: $SSH_KEY_FILE"
@@ -338,6 +387,19 @@ install_sudoers_rule() {
   log "Installed restricted sudoers rules at $SUDOERS_FILE (docker exec deployer-apply and deployer-admin only)"
 }
 
+load_existing_env_identity() {
+  [[ -f "$CONTROLLER_ENV_FILE" ]] || return 0
+  if [[ -z "$ENV_NAME" ]]; then
+    ENV_NAME="$(sed -n 's/^DEPLOYER_ENV_NAME=//p' "$CONTROLLER_ENV_FILE" | tail -n 1)"
+  fi
+  if [[ -z "$ENV_KIND" ]]; then
+    ENV_KIND="$(sed -n 's/^DEPLOYER_ENV_KIND=//p' "$CONTROLLER_ENV_FILE" | tail -n 1)"
+  fi
+  if [[ -z "$ENV_COLOR" ]]; then
+    ENV_COLOR="$(sed -n 's/^DEPLOYER_ENV_COLOR=//p' "$CONTROLLER_ENV_FILE" | tail -n 1)"
+  fi
+}
+
 write_token() {
   local token="" tmp_token tmp_env
   if [[ -n "${DEPLOYER_TOKEN:-}" ]]; then
@@ -376,6 +438,15 @@ write_token() {
     printf 'DEPLOYER_DOCKER_CONFIG=/root/.docker/config.json\n'
     printf 'DEPLOYER_LOG_MAX_SIZE=%s\n' "$LOG_MAX_SIZE"
     printf 'DEPLOYER_LOG_MAX_FILES=%s\n' "$LOG_MAX_FILES"
+    if [[ -n "$ENV_NAME" ]]; then
+      printf 'DEPLOYER_ENV_NAME=%s\n' "$ENV_NAME"
+    fi
+    if [[ -n "$ENV_KIND" ]]; then
+      printf 'DEPLOYER_ENV_KIND=%s\n' "$ENV_KIND"
+    fi
+    if [[ -n "$ENV_COLOR" ]]; then
+      printf 'DEPLOYER_ENV_COLOR=%s\n' "$ENV_COLOR"
+    fi
     if [[ -n "$STORAGE_ROOTS" ]]; then
       printf 'DEPLOYER_STORAGE_ROOTS=%s\n' "$STORAGE_ROOTS"
     fi
@@ -592,6 +663,7 @@ start_controller() {
 
 main() {
   parse_args "$@"
+  load_existing_env_identity
   validate_config
   ensure_docker
   ensure_swarm

@@ -7,6 +7,31 @@ import {
 } from "./service/logging.ts";
 import { currentControllerVersion } from "./version.ts";
 
+export const ENVIRONMENT_KINDS = ["development", "staging", "production", "custom"] as const;
+export type EnvironmentKind = (typeof ENVIRONMENT_KINDS)[number];
+
+export const ENVIRONMENT_COLOR_PRESETS = [
+  "red",
+  "amber",
+  "blue",
+  "green",
+  "gray",
+  "purple",
+] as const;
+export type EnvironmentColorPreset = (typeof ENVIRONMENT_COLOR_PRESETS)[number];
+export type EnvironmentColor = EnvironmentColorPreset | `#${string}`;
+
+export interface EnvironmentIdentity {
+  /** True when any of DEPLOYER_ENV_NAME/KIND/COLOR was configured. */
+  configured: boolean;
+  /** Effective short display name; unconfigured instances use "Deployer". */
+  name: string;
+  /** Effective environment kind; defaults to custom. */
+  kind: EnvironmentKind;
+  /** Effective color preset name or lowercase #rrggbb value. */
+  color: EnvironmentColor;
+}
+
 export interface Config {
   port: number;
   host: string;
@@ -64,6 +89,8 @@ export interface Config {
   maintenanceIntervalMs: number;
   /** Host paths deploy packages may inspect/prune through the storage API. */
   storageRoots: string[];
+  /** Optional UI environment identity configured with DEPLOYER_ENV_* variables. */
+  environment: EnvironmentIdentity;
 }
 
 const DEFAULT_PORT = 8787;
@@ -83,6 +110,32 @@ const DEFAULT_REPO_HISTORY_COUNT = 100;
 const DEFAULT_IMAGE_PRUNE_AGE_DAYS = 7;
 const DEFAULT_MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_STORAGE_ROOTS = ["/src/data"];
+const MAX_ENVIRONMENT_NAME_LENGTH = 32;
+
+const DEFAULT_ENVIRONMENT_NAME = "Deployer";
+
+const DEFAULT_ENVIRONMENT_COLOR_BY_KIND: Record<EnvironmentKind, EnvironmentColorPreset> = {
+  development: "blue",
+  staging: "amber",
+  production: "red",
+  custom: "gray",
+};
+
+const DEFAULT_ENVIRONMENT_NAME_BY_KIND: Record<EnvironmentKind, string> = {
+  development: "Development",
+  staging: "Staging",
+  production: "Production",
+  custom: DEFAULT_ENVIRONMENT_NAME,
+};
+
+export function defaultEnvironmentIdentity(): EnvironmentIdentity {
+  return {
+    configured: false,
+    name: DEFAULT_ENVIRONMENT_NAME,
+    kind: "custom",
+    color: DEFAULT_ENVIRONMENT_COLOR_BY_KIND.custom,
+  };
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const publicToken = env.DEPLOYER_TOKEN;
@@ -165,7 +218,89 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       "DEPLOYER_MAINTENANCE_INTERVAL_MS",
     ),
     storageRoots: parseStorageRoots(env.DEPLOYER_STORAGE_ROOTS),
+    environment: parseEnvironmentIdentity(env),
   };
+}
+
+function parseEnvironmentIdentity(env: NodeJS.ProcessEnv): EnvironmentIdentity {
+  const rawName = env.DEPLOYER_ENV_NAME;
+  const rawKind = env.DEPLOYER_ENV_KIND;
+  const rawColor = env.DEPLOYER_ENV_COLOR;
+  const hasName = rawName !== undefined && rawName.trim() !== "";
+  const hasKind = rawKind !== undefined && rawKind.trim() !== "";
+  const hasColor = rawColor !== undefined && rawColor.trim() !== "";
+
+  const explicitName = hasName ? parseEnvironmentName(rawName) : undefined;
+  const explicitKind = hasKind ? parseEnvironmentKind(rawKind) : undefined;
+  const explicitColor = hasColor ? parseEnvironmentColor(rawColor) : undefined;
+  const kind =
+    explicitKind ?? (explicitName === undefined ? "custom" : inferEnvironmentKind(explicitName));
+  const name = explicitName ?? DEFAULT_ENVIRONMENT_NAME_BY_KIND[kind] ?? DEFAULT_ENVIRONMENT_NAME;
+  const color = explicitColor ?? DEFAULT_ENVIRONMENT_COLOR_BY_KIND[kind];
+
+  return {
+    configured: hasName || hasKind || hasColor,
+    name,
+    kind,
+    color,
+  };
+}
+
+function parseEnvironmentName(raw: string): string {
+  if (hasControlCharacters(raw)) {
+    throw new Error(
+      `Invalid DEPLOYER_ENV_NAME=${JSON.stringify(raw)}: name must not contain control characters`,
+    );
+  }
+  const name = raw.trim().replace(/\s+/g, " ");
+  if (name === "") {
+    throw new Error(`Invalid DEPLOYER_ENV_NAME=${JSON.stringify(raw)}: name must not be empty`);
+  }
+  if (Array.from(name).length > MAX_ENVIRONMENT_NAME_LENGTH) {
+    throw new Error(
+      `Invalid DEPLOYER_ENV_NAME=${JSON.stringify(raw)}: name must be at most ${String(MAX_ENVIRONMENT_NAME_LENGTH)} characters`,
+    );
+  }
+  return name;
+}
+
+function parseEnvironmentKind(raw: string): EnvironmentKind {
+  const kind = raw.trim().toLowerCase();
+  if (!ENVIRONMENT_KINDS.includes(kind as EnvironmentKind)) {
+    throw new Error(
+      `Invalid DEPLOYER_ENV_KIND=${JSON.stringify(raw)}: expected development, staging, production, or custom`,
+    );
+  }
+  return kind as EnvironmentKind;
+}
+
+function parseEnvironmentColor(raw: string): EnvironmentColor {
+  const color = raw.trim().toLowerCase();
+  if (
+    ENVIRONMENT_COLOR_PRESETS.includes(color as EnvironmentColorPreset) ||
+    /^#[0-9a-f]{6}$/.test(color)
+  ) {
+    return color as EnvironmentColor;
+  }
+  throw new Error(
+    `Invalid DEPLOYER_ENV_COLOR=${JSON.stringify(raw)}: expected red, amber, blue, green, gray, purple, or #rrggbb`,
+  );
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function inferEnvironmentKind(name: string): EnvironmentKind {
+  const normalized = name.toLowerCase();
+  if (normalized === "development") return "development";
+  if (normalized === "staging") return "staging";
+  if (normalized === "production") return "production";
+  return "custom";
 }
 
 function parseStorageRoots(raw: string | undefined): string[] {

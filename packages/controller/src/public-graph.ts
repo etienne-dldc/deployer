@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type {
   PublicDeployResult,
   PublicDeployStartResult,
+  PublicEnvironment,
   PublicGraph,
   PublicScheduleState,
   PublicSecretValueInput,
@@ -25,6 +26,7 @@ import {
 import { webBuiltins } from "@dldc/ts-api/transports/web/builtins";
 import { mutationResolver, queryResolver } from "@dldc/ts-api/transports/web/resolvers";
 import { BackupNotFoundError, type BackupStore } from "./backup/store.ts";
+import { defaultEnvironmentIdentity, type EnvironmentIdentity } from "./config.ts";
 import type { DeployRunStore } from "./pipeline/runs.ts";
 import type { ScheduleStore } from "./schedule/store.ts";
 import { SecretValidationError } from "./secrets/errors.ts";
@@ -122,6 +124,7 @@ export function createPublicGraphEngine(
   startRedeploy?: PublicRedeployStartHandler,
   updates?: UpdatesApi,
   storage?: PublicStorageApi,
+  environment?: EnvironmentIdentity,
 ): PublicGraphEngine {
   const graph = parse<{ PublicGraph: PublicGraph }>(readPublicSchemaSource(), {
     builtins: createBuiltins({ ...webBuiltins }),
@@ -199,6 +202,10 @@ export function createPublicGraphEngine(
       }
       return await updates.start();
     }),
+    queryResolver(
+      graph.PublicGraph.environment.get,
+      (): PublicEnvironment => environment ?? defaultEnvironmentIdentity(),
+    ),
     queryResolver(graph.PublicGraph.storage.status, () => requireStorage().status()),
     queryResolver(graph.PublicGraph.volumes.list, () => requireStorage().listVolumes()),
     queryResolver(graph.PublicGraph.volumes.inspect, (_context, [name]) =>

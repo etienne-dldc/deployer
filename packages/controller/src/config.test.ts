@@ -34,6 +34,12 @@ describe("loadConfig", () => {
       imagePruneAgeDays: 7,
       maintenanceIntervalMs: 21_600_000,
       storageRoots: ["/src/data"],
+      environment: {
+        configured: false,
+        name: "Deployer",
+        kind: "custom",
+        color: "gray",
+      },
     });
   });
 
@@ -214,6 +220,112 @@ describe("loadConfig", () => {
       "DEPLOYER_MAINTENANCE_INTERVAL_MS",
     ]) {
       expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", [name]: "0" })).toThrow(name);
+    }
+  });
+
+  it("parses environment identity branding and derives sensible defaults", () => {
+    expect(loadConfig({ DEPLOYER_TOKEN: "secret" }).environment).toEqual({
+      configured: false,
+      name: "Deployer",
+      kind: "custom",
+      color: "gray",
+    });
+
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_ENV_NAME: "  Prod EU  ",
+        DEPLOYER_ENV_KIND: "Production",
+        DEPLOYER_ENV_COLOR: "RED",
+      }).environment,
+    ).toEqual({
+      configured: true,
+      name: "Prod EU",
+      kind: "production",
+      color: "red",
+    });
+
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_ENV_NAME: "Acme",
+        DEPLOYER_ENV_KIND: "staging",
+        DEPLOYER_ENV_COLOR: "#A1B2C3",
+      }).environment,
+    ).toEqual({
+      configured: true,
+      name: "Acme",
+      kind: "staging",
+      color: "#a1b2c3",
+    });
+
+    // Only a kind: derive its display name and default color.
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_KIND: "production" }).environment,
+    ).toEqual({
+      configured: true,
+      name: "Production",
+      kind: "production",
+      color: "red",
+    });
+
+    // Only a name matching a kind: infer kind and color.
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_NAME: "Staging" }).environment,
+    ).toEqual({
+      configured: true,
+      name: "Staging",
+      kind: "staging",
+      color: "amber",
+    });
+
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_NAME: "My App" }).environment,
+    ).toEqual({
+      configured: true,
+      name: "My App",
+      kind: "custom",
+      color: "gray",
+    });
+
+    expect(
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_COLOR: "blue" }).environment,
+    ).toEqual({
+      configured: true,
+      name: "Deployer",
+      kind: "custom",
+      color: "blue",
+    });
+
+    expect(
+      loadConfig({
+        DEPLOYER_TOKEN: "secret",
+        DEPLOYER_ENV_NAME: "   ",
+        DEPLOYER_ENV_KIND: "",
+        DEPLOYER_ENV_COLOR: " ",
+      }).environment.configured,
+    ).toBe(false);
+  });
+
+  it("rejects invalid environment identity values", () => {
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_NAME: "line\nbreak" }),
+    ).toThrow("Invalid DEPLOYER_ENV_NAME");
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_NAME: "x".repeat(33) }),
+    ).toThrow("Invalid DEPLOYER_ENV_NAME");
+    expect(() =>
+      loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_NAME: "bad\u0007name" }),
+    ).toThrow("Invalid DEPLOYER_ENV_NAME");
+
+    expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_KIND: "qa" })).toThrow(
+      "Invalid DEPLOYER_ENV_KIND",
+    );
+
+    for (const color of ["pink", "#abc", "#12345g", "rgb(0,0,0)", "red; bad"]) {
+      expect(() => loadConfig({ DEPLOYER_TOKEN: "secret", DEPLOYER_ENV_COLOR: color })).toThrow(
+        "Invalid DEPLOYER_ENV_COLOR",
+      );
     }
   });
 });

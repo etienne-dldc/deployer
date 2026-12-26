@@ -662,6 +662,9 @@ function buildPayloadArgs(tempDir: string, options: BootstrapOptions): string[] 
     options.deployUser,
   ];
   if (options.dataDir !== undefined) args.push("--data-dir", options.dataDir);
+  if (options.envName !== undefined) args.push("--env-name", options.envName);
+  if (options.envKind !== undefined) args.push("--env-kind", options.envKind);
+  if (options.envColor !== undefined) args.push("--env-color", options.envColor);
   if (options.logMaxSize !== undefined) args.push("--log-max-size", options.logMaxSize);
   if (options.logMaxFiles !== undefined) args.push("--log-max-files", options.logMaxFiles);
   if (options.storageRoots !== undefined) args.push("--storage-roots", options.storageRoots);

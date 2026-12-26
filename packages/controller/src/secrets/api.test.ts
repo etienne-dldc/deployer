@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SecretDeclarations } from "@dldc/deployer-sdk";
-import type { Config } from "../config.ts";
+import { defaultEnvironmentIdentity, type Config } from "../config.ts";
 import type { ApplyHandler } from "../server.ts";
 import { createServer } from "../server.ts";
 import { SecretsStore } from "./store.ts";
@@ -48,6 +48,7 @@ async function setup() {
     imagePruneAgeDays: 7,
     maintenanceIntervalMs: 21_600_000,
     storageRoots: ["/src/data"],
+    environment: defaultEnvironmentIdentity(),
   };
   const store = new SecretsStore(secretsDir);
   const baseUrl = await startServer(config, store);

@@ -218,6 +218,20 @@ export interface PublicStorageStatus {
 
 export type PublicUpdateState = "idle" | "updating" | "succeeded" | "failed";
 
+export type PublicEnvironmentKind = "development" | "staging" | "production" | "custom";
+
+/** Runtime environment identity exposed read-only for web UI branding. */
+export interface PublicEnvironment {
+  /** True when any DEPLOYER_ENV_NAME/KIND/COLOR value was configured. */
+  configured: boolean;
+  /** Effective short display name; "Deployer" when unconfigured. */
+  name: string;
+  /** Effective environment kind; defaults to custom. */
+  kind: PublicEnvironmentKind;
+  /** Effective preset name (red, amber, blue, green, gray, purple) or #rrggbb. */
+  color: string;
+}
+
 export interface PublicUpdateStatus {
   /** Version bundled into the running controller build. */
   currentVersion: string;
@@ -314,6 +328,10 @@ export interface PublicGraph {
     status: () => QueryResult<PublicUpdateStatus>;
     /** Start a validated self-update to the latest published release of the trusted controller repository. */
     start: () => MutationResult<PublicUpdateStatus>;
+  };
+  environment: {
+    /** Controller environment identity configured with DEPLOYER_ENV_* variables. */
+    get: () => QueryResult<PublicEnvironment>;
   };
   storage: {
     /** Disk usage, controller data size, volume counts and effective controller defaults. */

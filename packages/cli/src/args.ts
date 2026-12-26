@@ -50,6 +50,9 @@ export interface BootstrapOptions {
   runnerImage: string;
   deployUser: string;
   dataDir?: string;
+  envName?: string;
+  envKind?: string;
+  envColor?: string;
   logMaxSize?: string;
   logMaxFiles?: string;
   storageRoots?: string;
@@ -138,6 +141,12 @@ options:
                       deployer, or DEPLOYER_USER)
   --data-dir <path>   bootstrap controller data dir (default: /root/deployer-data,
                       or DEPLOYER_DATA_DIR)
+  --env-name <name>   bootstrap environment display name, up to 32 chars (or
+                      DEPLOYER_ENV_NAME)
+  --env-kind <kind>   bootstrap environment kind: development, staging,
+                      production or custom (or DEPLOYER_ENV_KIND)
+  --env-color <color> bootstrap environment color: red, amber, blue, green,
+                      gray, purple or #rrggbb (or DEPLOYER_ENV_COLOR)
   --log-max-size <size> bootstrap max Docker json-file log size (default: 10m, or
                       DEPLOYER_LOG_MAX_SIZE)
   --log-max-files <n> bootstrap max rotated Docker json-file logs (default: 3, or
@@ -262,6 +271,9 @@ function parseBootstrapArgs(rawArgs: string[], env: NodeJS.ProcessEnv): Bootstra
   let runnerImage = envValue(env.DEPLOYER_RUNNER_IMAGE) ?? DEFAULT_RUNNER_IMAGE;
   let deployUser = envValue(env.DEPLOYER_USER) ?? "deployer";
   let dataDir = envValue(env.DEPLOYER_DATA_DIR);
+  let envName = envValue(env.DEPLOYER_ENV_NAME);
+  let envKind = envValue(env.DEPLOYER_ENV_KIND);
+  let envColor = envValue(env.DEPLOYER_ENV_COLOR);
   let logMaxSize = envValue(env.DEPLOYER_LOG_MAX_SIZE);
   let logMaxFiles = envValue(env.DEPLOYER_LOG_MAX_FILES);
   let storageRoots = envValue(env.DEPLOYER_STORAGE_ROOTS);
@@ -300,6 +312,15 @@ function parseBootstrapArgs(rawArgs: string[], env: NodeJS.ProcessEnv): Bootstra
         break;
       case "--data-dir":
         dataDir = nextBootstrapValue(rawArgs, ++index, "--data-dir");
+        break;
+      case "--env-name":
+        envName = nextBootstrapValue(rawArgs, ++index, "--env-name");
+        break;
+      case "--env-kind":
+        envKind = nextBootstrapValue(rawArgs, ++index, "--env-kind");
+        break;
+      case "--env-color":
+        envColor = nextBootstrapValue(rawArgs, ++index, "--env-color");
         break;
       case "--log-max-size":
         logMaxSize = nextBootstrapValue(rawArgs, ++index, "--log-max-size");
@@ -344,6 +365,9 @@ function parseBootstrapArgs(rawArgs: string[], env: NodeJS.ProcessEnv): Bootstra
   if (deployUser.trim() === "") {
     throw new UsageError("--deploy-user cannot be empty");
   }
+  const normalizedEnvName = parseBootstrapEnvName(envName);
+  const normalizedEnvKind = parseBootstrapEnvKind(envKind);
+  const normalizedEnvColor = parseBootstrapEnvColor(envColor);
 
   return {
     host: target.host,
@@ -356,6 +380,9 @@ function parseBootstrapArgs(rawArgs: string[], env: NodeJS.ProcessEnv): Bootstra
     runnerImage,
     deployUser,
     ...(dataDir === undefined ? {} : { dataDir }),
+    ...(normalizedEnvName === undefined ? {} : { envName: normalizedEnvName }),
+    ...(normalizedEnvKind === undefined ? {} : { envKind: normalizedEnvKind }),
+    ...(normalizedEnvColor === undefined ? {} : { envColor: normalizedEnvColor }),
     ...(logMaxSize === undefined ? {} : { logMaxSize }),
     ...(logMaxFiles === undefined ? {} : { logMaxFiles }),
     ...(storageRoots === undefined ? {} : { storageRoots }),
@@ -620,6 +647,59 @@ function validPath(value: string | undefined): value is string {
 
 function envValue(value: string | undefined): string | undefined {
   return value === undefined || value === "" ? undefined : value;
+}
+
+const BOOTSTRAP_ENV_NAME_MAX_LENGTH = 32;
+const BOOTSTRAP_ENV_KINDS = new Set(["development", "staging", "production", "custom"]);
+const BOOTSTRAP_ENV_COLORS = new Set(["red", "amber", "blue", "green", "gray", "purple"]);
+
+function parseBootstrapEnvName(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (hasControlCharacters(raw)) {
+    throw new UsageError(
+      `Invalid DEPLOYER_ENV_NAME=${JSON.stringify(raw)}: name must not contain control characters`,
+    );
+  }
+  const name = raw.trim().replace(/\s+/g, " ");
+  if (name === "") return undefined;
+  if (Array.from(name).length > BOOTSTRAP_ENV_NAME_MAX_LENGTH) {
+    throw new UsageError(
+      `Invalid DEPLOYER_ENV_NAME=${JSON.stringify(raw)}: name must be at most ${String(BOOTSTRAP_ENV_NAME_MAX_LENGTH)} characters`,
+    );
+  }
+  return name;
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseBootstrapEnvKind(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const kind = raw.trim().toLowerCase();
+  if (kind === "") return undefined;
+  if (!BOOTSTRAP_ENV_KINDS.has(kind)) {
+    throw new UsageError(
+      `Invalid DEPLOYER_ENV_KIND=${JSON.stringify(raw)}: expected development, staging, production, or custom`,
+    );
+  }
+  return kind;
+}
+
+function parseBootstrapEnvColor(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const color = raw.trim().toLowerCase();
+  if (color === "") return undefined;
+  if (!BOOTSTRAP_ENV_COLORS.has(color) && !/^#[0-9a-f]{6}$/.test(color)) {
+    throw new UsageError(
+      `Invalid DEPLOYER_ENV_COLOR=${JSON.stringify(raw)}: expected red, amber, blue, green, gray, purple, or #rrggbb`,
+    );
+  }
+  return color;
 }
 
 /**
