@@ -1,6 +1,7 @@
 import { createAdaptorServer } from "@hono/node-server";
 import { GraphClientErreur, type TEngine } from "@dldc/ts-api/server";
-import { handleWeb } from "@dldc/ts-api/transports/web/server";
+import { jsonCodec } from "@dldc/ts-api/transports/standard/codecs";
+import { handleStandard } from "@dldc/ts-api/transports/standard/server";
 import { Hono, type Context } from "hono";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -103,17 +104,18 @@ export function createApp(
 
   app.get("/status", (context) => context.text("ok"));
 
-  // Deliberately unauthenticated: `/api/graph/*` is the management UI backend
-  // and must only be exposed through an authenticating reverse proxy. Every
-  // other `/api/*` route remains bearer-authenticated.
+  // Deliberately unauthenticated: the `/api/graph` standard transport is the
+  // management UI backend and must only be exposed through an authenticating
+  // reverse proxy. Every other `/api/*` route remains bearer-authenticated.
   const graphHandler = async (context: Context): Promise<Response> => {
-    const pathname = new URL(context.req.url).pathname;
-    if (pathname === "/api/graph" || pathname === "/api/graph/") {
-      return context.json({ error: "not found" }, 404);
-    }
     const engine = requirePublicGraphEngine();
     return await handleGraphRequest(engine, context.req.raw);
   };
+  // Standard discovery lives at the transport base URL (`/api/graph` and
+  // `/api/graph/`); endpoint calls keep the existing GET/POST web-transport
+  // routes under `/api/graph/*`.
+  app.all("/api/graph", graphHandler);
+  app.all("/api/graph/", graphHandler);
   app.get("/api/graph/*", graphHandler);
   app.post("/api/graph/*", graphHandler);
 
@@ -403,20 +405,22 @@ interface GraphFailure {
 }
 
 /**
- * Run one ts-api web transport request while preserving the controller's
+ * Run one ts-api standard transport request while preserving the controller's
  * existing domain error mapping and `{ error }` response shape.
  *
- * `handleWeb` handles transport-level errors (malformed JSON/args, method
- * constraints) itself and maps thrown errors through `GraphClientErreur` vs
- * generic 500 `{ message }`. Recording failures inside `engine.run` lets us
- * rewrite them to the controller's historical status/body without leaking
- * unexpected server errors.
+ * `handleStandard` serves plain-JSON discovery at the base URL and delegates
+ * endpoint requests to `handleWeb`, which handles transport-level errors
+ * (malformed JSON/args, method constraints) itself and maps thrown errors
+ * through `GraphClientErreur` vs generic 500 `{ message }`. Recording failures
+ * inside `engine.run` lets us rewrite them to the controller's historical
+ * status/body without leaking unexpected server errors.
  */
 async function handleGraphRequest(engine: TEngine, request: Request): Promise<Response> {
   let failure: GraphFailure | undefined;
 
   const recordingEngine: TEngine = {
     graph: engine.graph,
+    entries: engine.entries,
     async run(query, extendsCtx) {
       try {
         return await engine.run(query, extendsCtx);
@@ -447,7 +451,10 @@ async function handleGraphRequest(engine: TEngine, request: Request): Promise<Re
     })();
   }
 
-  const response = await handleWeb(recordingEngine, request, { basePath: "/api/graph" });
+  const response = await handleStandard(recordingEngine, request, {
+    basePath: "/api/graph",
+    codec: jsonCodec,
+  });
   return await rewriteGraphResponse(response, failure);
 }
 

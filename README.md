@@ -20,7 +20,7 @@ This repository is a pnpm workspace monorepo:
 | `packages/api` | Private `@dldc/deployer-api`: shared TypeScript types and the two ts-api schema sources — `graph.ts` for internal runs and `public.ts` for the management API. |
 | `packages/sdk` | `@dldc/deployer-sdk`: **types only.** `DeployContext`, `ServiceConfig` and friends, re-exported from `@dldc/deployer-api`. |
 | `packages/cli` | `@dldc/deployer-cli`: validates a `.tgz` and streams it over SSH; `secrets`/`state` subcommands run the containerized admin CLIs over SSH. |
-| `packages/web` | Private `@dldc/deployer-web`: static React management SPA (Vite + TanStack Router/Query + Astryx + StyleX) that calls the `/api/graph/*` ts-api web transport. |
+| `packages/web` | Private `@dldc/deployer-web`: static React management SPA (Vite + TanStack Router/Query + Astryx + StyleX) that calls the `/api/graph` ts-api standard transport. |
 | `examples/hello` | A working deploy package: reconciles one whoami service on `:8081`. |
 | `docker/runner-base` | The image that runs deploy packages (Node + harness only). |
 | `plans/` | Architecture and design notes. |
@@ -306,9 +306,9 @@ Bootstrap defaults to the moving `latest` tags:
 - runner base: `ghcr.io/etienne-dldc/deployer-runner-base:latest`
 
 The Docker workflow publishes `latest` from the default `main` branch and
-immutable `major.minor.patch` tags from `v*` release tags (currently `0.16.0`,
-so `ghcr.io/etienne-dldc/deployer:0.16.0` and
-`ghcr.io/etienne-dldc/deployer-runner-base:0.16.0` are available). Bootstrap
+immutable `major.minor.patch` tags from `v*` release tags (currently `0.17.0`,
+so `ghcr.io/etienne-dldc/deployer:0.17.0` and
+`ghcr.io/etienne-dldc/deployer-runner-base:0.17.0` are available). Bootstrap
 pulls the configured images on every run unless `DEPLOYER_SKIP_PULL=1` is set,
 so a fresh install with defaults pulls the current `latest` images. With
 `DEPLOYER_SKIP_PULL=1`, both configured images must already exist locally;
@@ -320,8 +320,8 @@ To install the exact current release instead of the moving `latest` tag:
 
 ```sh
 npx @dldc/deployer-cli bootstrap --host <host> \
-  --controller-image ghcr.io/etienne-dldc/deployer:0.16.0 \
-  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.16.0
+  --controller-image ghcr.io/etienne-dldc/deployer:0.17.0 \
+  --runner-image ghcr.io/etienne-dldc/deployer-runner-base:0.17.0
 ```
 
 The selected runner image is written to `/etc/deployer/controller.env` on each
@@ -334,7 +334,7 @@ To upgrade:
   your workstation. It replaces the controller container in place, pulls the
   configured images, and preserves deploy data, tokens and SSH keys. Pass
   `--controller-image` / `--runner-image` (or the environment variables) to
-  upgrade to a specific release such as `0.16.0`. Upgrading an existing host
+  upgrade to a specific release such as `0.17.0`. Upgrading an existing host
   to admin CLI access requires an image that includes
   `/usr/local/bin/deployer-admin` and rerunning bootstrap with the admin key
   (`--admin-key` or `DEPLOY_ADMIN_KEY`), which installs the admin forced
@@ -410,7 +410,7 @@ key, so the deploy key cannot run `secrets` or `state`.
 4. Re-run the last stored package without rebuilding:
 
    ```sh
-   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.16.0 redeploy \
+   DEPLOY_HOST=<host> npx --yes @dldc/deployer-cli@0.17.0 redeploy \
      --message "after secrets"
    ```
 
@@ -440,7 +440,7 @@ DEPLOYER_TOKEN=dev pnpm dev
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets`, `/api/backups` and `/api/schedule` endpoints (`/api/graph/*` is intentionally unauthenticated; see [Management web app](#management-web-app)) |
+| `DEPLOYER_TOKEN` | required | Bearer token for `POST /api/apply`, `POST /api/redeploy`, `/api/services`, `/api/secrets`, `/api/backups` and `/api/schedule` endpoints (`/api/graph` and `/api/graph/*` are intentionally unauthenticated; see [Management web app](#management-web-app)) |
 | `PORT` | `8787` | HTTP port |
 | `HOST` | `0.0.0.0` | HTTP bind address |
 | `DEPLOYER_DATA_DIR` | `.deployer` | Controller root: `repo/` (history), `run/` (socket, scratch), `runs/` (deploy run metadata and logs), `secrets/` (declarations and values), `services/` (controller-owned service files), `services.json` (to-delete set), `backups.json` (service backup/restore metadata), `schedule.json` (next scheduled run), `state.json` (generic package state) and `update.json` (persisted controller self-update state) |
@@ -478,10 +478,13 @@ React 19, TanStack Router, TanStack Query, Astryx and StyleX). It talks to the
 controller through the typed ts-api public schema in
 `packages/api/src/public.ts` (`PublicGraph`), using `@dldc/ts-api/client` plus
 `execQuery`/`execMutation` from `@dldc/ts-api/transports/web/client` against a
-same-origin `/api/graph` base URL by default. Query endpoints are sent as GET
-with JsonURL-encoded args (falling back to POST when the URL is long); mutation
-endpoints are POST-only with a JSON args array. The browser client carries no
-bearer token and does not store secrets or tokens in local storage or cookies. The Overview page has a **Redeploy last package**
+same-origin `/api/graph` base URL by default. The controller serves that API
+with the ts-api standard transport, so `GET /api/graph` exposes a discovery
+document while endpoint calls keep web-transport behavior. Query endpoints are
+sent as GET with JsonURL-encoded args (falling back to POST when the URL is
+long); mutation endpoints are POST-only with a JSON args array. The browser
+client carries no bearer token and does not store secrets or tokens in local
+storage or cookies. The Overview page has a **Redeploy last package**
 button that confirms first, starts the redeploy, then redirects to the new
 run's detail page where its status and logs stream live. If the redeploy
 cannot start (for example no deploy history), the dialog stays open and shows
@@ -562,16 +565,17 @@ pnpm --filter @dldc/deployer-web preview  # local preview, proxies /api
 
 The controller image does not serve the SPA. Deploy `packages/web/dist` (or
 the `ghcr.io/etienne-dldc/deployer-web` image built from it) behind the same
-reverse proxy that authenticates the UI and forwards `/api/graph/*` to the
-controller (default `http://127.0.0.1:8787`). The app uses root-relative URLs
-and a client-side router, so serve `index.html` as the fallback for unknown
-paths. When the reverse proxy runs in Swarm, it can reach the controller over
-the internal attachable `deployer-api` overlay as `deployer-controller:8787`;
-bootstrap creates that network and attaches the controller to it, while the
-controller's published port stays bound to `127.0.0.1:8787` on the host. Note
-that the reverse proxy must route `/api/graph/*` to the controller (this repo
-only documents the controller side; the reverse-proxy config is managed
-separately). Example nginx site:
+reverse proxy that authenticates the UI and forwards `/api/graph` and
+`/api/graph/*` to the controller (default `http://127.0.0.1:8787`). The app
+uses root-relative URLs and a client-side router, so serve `index.html` as the
+fallback for unknown paths. When the reverse proxy runs in Swarm, it can reach
+the controller over the internal attachable `deployer-api` overlay as
+`deployer-controller:8787`; bootstrap creates that network and attaches the
+controller to it, while the controller's published port stays bound to
+`127.0.0.1:8787` on the host. Note that the reverse proxy must route both
+`/api/graph` (standard discovery) and `/api/graph/*` (endpoint calls) to the
+controller (this repo only documents the controller side; the reverse-proxy
+config is managed separately). Example nginx site:
 
 ```nginx
 server {
@@ -584,6 +588,11 @@ server {
   # This route can remove services, read deploy logs, read or change secrets
   # (including plaintext backups), record backup metadata, and clear the
   # next scheduled run.
+  location = /api/graph {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_set_header Host $host;
+  }
+
   location /api/graph/ {
     proxy_pass http://127.0.0.1:8787;
     proxy_set_header Host $host;
@@ -666,7 +675,7 @@ Behavior and defaults:
   passing them updates the stored values. The controller container receives
   them through `--env-file /etc/deployer/controller.env`.
 
-### `/api/graph/*` (ts-api web transport)
+### `/api/graph` (ts-api standard transport)
 
 The internal deploy-run ts-api schema `Graph` lives in
 `packages/api/src/graph.ts`; the public management schema `PublicGraph` lives
@@ -675,16 +684,35 @@ the private `@dldc/deployer-api` package. The controller build copies them to
 `packages/controller/dist/graph.ts` and
 `packages/controller/dist/public.ts`.
 
-The controller serves `PublicGraph` through `@dldc/ts-api/transports/web` under
-`/api/graph/*`: the endpoint path is appended to the base URL with dots between
-encoded segments (for example `/api/graph/PublicGraph.services.list`).
-Endpoints wrapped in `QueryResult<T>` use `GET` with JsonURL-encoded args in
-the query string (or a `POST` with the args array as JSON when the URL would be
-too long); endpoints wrapped in `MutationResult<T>` are `POST`-only with the
-raw args array as the JSON request body. A `GET` on a mutation is rejected
-with `405`. For example:
+The controller serves `PublicGraph` through
+`@dldc/ts-api/transports/standard` with its base URL at `/api/graph`. `GET`
+on `/api/graph` or `/api/graph/` returns the standard plain-JSON discovery
+document (`protocolVersion: 1`, `codec: "json"`, and the extracted `api` tree
+with entries, endpoint argument/return types, doc comments and top-level type
+declarations). Non-`GET` discovery requests return `405` with `Allow: GET`.
+Discovery is unauthenticated and `cache-control: no-store`, like every other
+public graph response. The internal `Graph` is invoked over the controller's
+private Unix socket JSON protocol rather than HTTP, so it has no discovery
+endpoint.
+
+The public API uses the standard transport's plain JSON codec because all
+existing schema values are JSON-compatible; SuperJSON is not needed. Every
+other path under `/api/graph/*` is delegated to the ts-api web transport: the
+endpoint path is appended to the base URL with dots between encoded segments
+(for example `/api/graph/PublicGraph.services.list`). Endpoints wrapped in
+`QueryResult<T>` use `GET` with JsonURL-encoded args in the query string (or a
+`POST` with the args array as JSON when the URL would be too long); endpoints
+wrapped in `MutationResult<T>` are `POST`-only with the raw args array as the
+JSON request body. A `GET` on a mutation is rejected with `405`. The typed web
+client keeps using the web client helpers; external clients can use
+`fetchDiscovery`/`createStandardClient` from
+`@dldc/ts-api/transports/standard/client` against the same `/api/graph` base
+URL. For example:
 
 ```sh
+# Standard discovery document
+curl -fsS http://127.0.0.1:8787/api/graph
+
 # Query (GET with no args)
 curl -fsS http://127.0.0.1:8787/api/graph/PublicGraph.services.list
 
@@ -731,8 +759,8 @@ update already running or already up to date) and in-use volume removal are
 | `volumes.inspect(name)` | Read-only inspection of one volume: `{ name, driver, createdAt, labels, inUse, usedBy, totalBytes, entries, truncated }` with top-level entries `{ name, type, bytes, modifiedAt }` sorted by name. Mounts only that validated volume read-only in a no-network helper; never returns host paths or file contents. Unknown names return `404`, invalid names `400`; caps are 100 top-level entries, 10,000 scanned entries, depth 32 and 60s timeout, flagged by `truncated`. |
 | `volumes.remove(name)` | Remove one named volume without `force`; unknown names return `404`, invalid names `400`, and volumes referenced by any container/service return `409`. Never uses force and re-checks usage on a fresh snapshot first. |
 
-**Security warning:** `/api/graph/*` is deliberately **unauthenticated** in the
-controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
+**Security warning:** `/api/graph` and `/api/graph/*` are deliberately
+**unauthenticated** in the controller. Unlike `/api/apply`, `/api/redeploy`, `/api/services` and
 `/api/secrets`, it does not check the bearer token because it is meant to run
 behind an authenticating reverse proxy. Do not expose it directly to the
 internet: it can trigger a redeploy of the last stored package (which may roll
@@ -746,7 +774,8 @@ controller self-update that replaces the managed controller container. The mutat
 prevent GET requests from changing state, but they are not authentication. The
 existing REST endpoints keep requiring `Authorization: Bearer $DEPLOYER_TOKEN`
 and are unchanged. Keep the controller on loopback/host-only access and let the
-proxy enforce authentication for both the static app and `/api/graph/*`;
+proxy enforce authentication for both the static app and `/api/graph` /
+`/api/graph/*`;
 continue to restrict the other `/api/*` routes to trusted callers.
 
 ## Deploying
@@ -864,7 +893,7 @@ and `DEPLOYER_LOG_MAX_FILES`, default 10 MiB x 3 files). Deploy code can overrid
 per-service values through `ServiceConfig.logging`. The bootstrap payload (run
 by `deployer bootstrap`) also applies the same log options to the controller
 container and persists both settings in `/etc/deployer/controller.env`. Logs may contain deployment output
-or sensitive values; protect the data directory and `/api/graph/*` accordingly.
+or sensitive values; protect the data directory and `/api/graph` / `/api/graph/*` accordingly.
 
 ## Disk maintenance
 
@@ -1651,7 +1680,7 @@ fallback (so `/deploys`, `/services`, and `/secrets` deep links work),
 immutable caching for hashed `/assets`, and `no-cache` for `index.html`. It
 contains no authentication
 and no API proxy: put your authenticating reverse proxy in front of it and route
-same-origin `/api/graph/*` to the controller (see
+same-origin `/api/graph` and `/api/graph/*` to the controller (see
 [Management web app](#management-web-app)). The controller stays bound to
 `127.0.0.1:8787` on the host; bootstrap creates the internal attachable
 `deployer-api` overlay and attaches the controller so a Swarm reverse proxy
@@ -1732,7 +1761,7 @@ against each package's `version`.
 
 ```sh
 pnpm build && pnpm pack:sdk && pnpm pack:cli   # tarballs in build/sdk and build/cli
-git tag v0.16.0 && git push origin v0.16.0
+git tag v0.17.0 && git push origin v0.17.0
 ```
 
 The workflow finishing is not the same as the version being installable: npm can
@@ -1740,8 +1769,8 @@ take several minutes to serve a fresh tarball even after the version shows up.
 Verify before announcing:
 
 ```sh
-npm view @dldc/deployer-cli@0.16.0 dist.attestations.provenance.predicateType
-npx @dldc/deployer-cli@0.16.0 --help
+npm view @dldc/deployer-cli@0.17.0 dist.attestations.provenance.predicateType
+npx @dldc/deployer-cli@0.17.0 --help
 npm audit signatures
 ```
 
@@ -1759,7 +1788,7 @@ Then add the trusted publisher for `@dldc/deployer-cli`: GitHub Actions,
 repository `etienne-dldc/deployer`, workflow `publish-cli.yml`, no environment,
 with `npm publish` allowed. Do it right before tagging — an unused trusted
 publisher is dropped after 48 hours — then tag as above; the tag publishes
-`0.16.0` for both packages with provenance.
+`0.17.0` for both packages with provenance.
 
 ## Design
 

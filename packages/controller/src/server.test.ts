@@ -300,7 +300,7 @@ describe("controller server", () => {
     ]);
   });
 
-  it("rejects GET on graph mutations and keeps /api/graph itself at 404", async () => {
+  it("serves standard graph discovery and rejects GET on graph mutations", async () => {
     let redeployed = false;
     const baseUrl = await startServer(success, async () => {
       redeployed = true;
@@ -317,7 +317,20 @@ describe("controller server", () => {
     });
 
     const graph = await fetch(`${baseUrl}/api/graph`, { method: "GET" });
-    expect(graph.status).toBe(404);
+    expect(graph.status).toBe(200);
+    expect(graph.headers.get("cache-control")).toBe("no-store");
+    const discovery = (await graph.json()) as {
+      protocolVersion: number;
+      codec: string;
+      api: { entries: Array<{ name: string }> };
+    };
+    expect(discovery.protocolVersion).toBe(1);
+    expect(discovery.codec).toBe("json");
+    expect(discovery.api.entries.map((entry) => entry.name)).toEqual(["PublicGraph"]);
+
+    const rejected = await fetch(`${baseUrl}/api/graph`, { method: "POST" });
+    expect(rejected.status).toBe(405);
+    expect(rejected.headers.get("allow")).toBe("GET");
   });
 
   it("returns 404 for every other route", async () => {

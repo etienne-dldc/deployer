@@ -14,6 +14,19 @@ new dated `## [x.y.z] - YYYY-MM-DD` section above, newest first, and leave this
 empty Unreleased section in place for future work.
 -->
 
+## [0.17.0] - 2026-12-27
+
+### Changed
+
+- Upgraded `@dldc/ts-api` from `5.0.0` to `5.1.0` across the API, controller,
+  SDK, and web packages.
+- Migrated the public `PublicGraph` HTTP API to the ts-api standard transport:
+  `GET /api/graph` (and `/api/graph/`) now serves the plain-JSON discovery
+  document (`protocolVersion: 1`, `codec: "json"`, and the extracted API tree),
+  non-`GET` discovery requests return `405` with `Allow: GET`, and existing
+  endpoint calls keep web-transport behavior. Reverse-proxy examples and docs
+  now route both `/api/graph` and `/api/graph/*`.
+
 ## [0.16.0] - 2026-12-26
 
 ### Added

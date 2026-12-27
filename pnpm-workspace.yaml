@@ -12,3 +12,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - "@astryxdesign/core@0.7.32"
   - "@astryxdesign/theme-neutral@0.7.32"
+  - "@dldc/ts-api@5.1.0"

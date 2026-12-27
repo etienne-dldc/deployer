@@ -14,7 +14,7 @@
     "@astryxdesign/core": "^0.7.32",
     "@astryxdesign/theme-neutral": "^0.7.32",
     "@dldc/deployer-api": "workspace:*",
-    "@dldc/ts-api": "^5.0.0",
+    "@dldc/ts-api": "^5.1.0",
     "@stylexjs/stylex": "^0.19.2",
     "@tanstack/react-query": "^5.108.9",
     "@tanstack/react-router": "^1.171.0",

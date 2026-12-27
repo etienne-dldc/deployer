@@ -1,8 +1,9 @@
 import type { MutationResult, QueryResult } from "@dldc/ts-api/transports/web/types";
 
 /**
- * The public management API schema, served by the controller at `/api/graph/*`
- * through the ts-api web transport.
+ * The public management API schema, served by the controller through the
+ * ts-api standard transport under `/api/graph` (discovery at `GET /api/graph`;
+ * endpoint calls at `/api/graph/*` with web-transport semantics).
  *
  * Keep this file self-contained and declarations-only apart from the type-only
  * web transport markers (like `graph.ts`): ts-api parses its TypeScript source

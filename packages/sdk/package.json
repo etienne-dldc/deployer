@@ -1,6 +1,6 @@
 {
   "name": "@dldc/deployer-sdk",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "SDK for @dldc/deployer — the code-as-deployment engine for Docker Swarm",
   "keywords": [
     "deployer",
@@ -35,7 +35,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "devDependencies": {
-    "@dldc/ts-api": "^5.0.0"
+    "@dldc/ts-api": "^5.1.0"
   },
   "engines": {
     "node": "^22.18.0 || ^24.11.0 || >=26.0.0"

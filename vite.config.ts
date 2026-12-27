@@ -104,6 +104,8 @@ export default defineConfig({
           "@dldc/ts-api",
           "@dldc/ts-api/*",
           "@dldc/ts-api/transports/http/server",
+          "@dldc/ts-api/transports/standard/codecs",
+          "@dldc/ts-api/transports/standard/server",
           "@dldc/ts-api/transports/web/builtins",
           "@dldc/ts-api/transports/web/resolvers",
           "@dldc/ts-api/transports/web/server",

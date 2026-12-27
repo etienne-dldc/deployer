@@ -8,7 +8,7 @@
   "dependencies": {
     "@dldc/deployer-api": "workspace:*",
     "@dldc/deployer-artifact": "workspace:*",
-    "@dldc/ts-api": "^5.0.0",
+    "@dldc/ts-api": "^5.1.0",
     "@hono/node-server": "^2.1.13",
     "dockerode": "^5.0.1",
     "hono": "^5.0.5"

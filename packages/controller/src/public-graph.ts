@@ -107,7 +107,8 @@ export interface PublicGraphEngine {
 const PUBLIC_SCHEMA_CANDIDATES = ["./public.ts", "../../api/src/public.ts"];
 
 /**
- * Build the public management engine used by `/api/graph/*`.
+ * Build the public management engine used by the `/api/graph` standard
+ * transport (discovery at `GET /api/graph`, endpoints at `/api/graph/*`).
  *
  * The REST endpoints and this engine share the same helpers below so both
  * surfaces keep identical sorting, validation, not-found and obsolete-mark

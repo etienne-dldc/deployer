@@ -11,6 +11,12 @@ import type {
   PublicVolume,
 } from "@dldc/deployer-api";
 import type { SecretDeclarations, ServiceConfig, ServiceState } from "@dldc/deployer-sdk";
+import type { ApiNode } from "@dldc/ts-api/server";
+import { createStandardClient, fetchDiscovery } from "@dldc/ts-api/transports/standard/client";
+import {
+  STANDARD_PROTOCOL_VERSION,
+  type TStandardDiscovery,
+} from "@dldc/ts-api/transports/standard/types";
 import { defaultEnvironmentIdentity, type Config, type EnvironmentIdentity } from "./config.ts";
 import { BackupStore } from "./backup/store.ts";
 import { NoDeployHistoryError } from "./pipeline/apply.ts";
@@ -290,7 +296,103 @@ afterEach(async () => {
   );
 });
 
-describe("/api/graph/* web transport", () => {
+function collectEndpointPaths(discovery: TStandardDiscovery): string[] {
+  const paths: string[] = [];
+  const visit = (node: ApiNode): void => {
+    if (node.kind === "endpoint") {
+      paths.push(node.path.join("."));
+      return;
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  for (const entry of discovery.api.entries) {
+    visit(entry);
+  }
+  return paths;
+}
+
+describe("/api/graph/* standard transport", () => {
+  it("serves the standard discovery document on GET /api/graph and /api/graph/", async () => {
+    const { baseUrl } = await startGraphServer();
+
+    for (const suffix of ["", "/"]) {
+      const response = await fetch(`${baseUrl}/api/graph${suffix}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const discovery = (await response.json()) as TStandardDiscovery;
+
+      expect(discovery.protocolVersion).toBe(STANDARD_PROTOCOL_VERSION);
+      expect(discovery.codec).toBe("json");
+      expect(discovery.api.entries.map((entry) => entry.name)).toEqual(["PublicGraph"]);
+      const endpointPaths = collectEndpointPaths(discovery);
+      expect(endpointPaths).toContain("PublicGraph.services.list");
+      expect(endpointPaths).toContain("PublicGraph.services.remove");
+      expect(endpointPaths).toContain("PublicGraph.environment.get");
+      expect(endpointPaths).toContain("PublicGraph.volumes.remove");
+      expect(discovery.api.types.map((type) => type.name)).toContain("PublicEnvironment");
+      expect(discovery.api.types.map((type) => type.name)).toContain("PublicStorageStatus");
+
+      const environmentEntry = discovery.api.entries[0];
+      if (environmentEntry?.kind !== "namespace") {
+        throw new Error("expected PublicGraph namespace");
+      }
+      const environment = environmentEntry.children.find((child) => child.name === "environment");
+      if (environment?.kind !== "namespace") {
+        throw new Error("expected environment namespace");
+      }
+      expect(environment.children.find((child) => child.name === "get")).toMatchObject({
+        kind: "endpoint",
+        path: ["PublicGraph", "environment", "get"],
+        returns: { kind: "builtin", name: "QueryResult" },
+      });
+    }
+  });
+
+  it("rejects non-GET discovery requests with 405 and Allow: GET", async () => {
+    const { baseUrl } = await startGraphServer();
+
+    for (const [path, method] of [
+      ["/api/graph", "POST"],
+      ["/api/graph/", "PUT"],
+      ["/api/graph", "DELETE"],
+    ] as const) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      await expect(response.json()).resolves.toEqual({
+        error: "Standard discovery endpoint only accepts GET requests",
+      });
+    }
+  });
+
+  it("is discoverable and callable through the standard client helpers", async () => {
+    const { baseUrl } = await startGraphServer({
+      environment: {
+        configured: true,
+        name: "Prod EU",
+        kind: "production",
+        color: "blue",
+      },
+    });
+    const discoveryUrl = `${baseUrl}/api/graph`;
+
+    const discovery = await fetchDiscovery(discoveryUrl);
+    expect(discovery.protocolVersion).toBe(STANDARD_PROTOCOL_VERSION);
+    expect(discovery.codec).toBe("json");
+
+    const client = await createStandardClient(discoveryUrl);
+    await expect(client.exec(["PublicGraph", "environment", "get"])).resolves.toEqual({
+      configured: true,
+      name: "Prod EU",
+      kind: "production",
+      color: "blue",
+    });
+  });
+
   it("serves the configured environment identity and defaults when unconfigured", async () => {
     const unconfigured = await startGraphServer();
     const defaultResponse = await graphQuery(unconfigured.baseUrl, [

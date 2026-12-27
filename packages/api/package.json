@@ -9,6 +9,6 @@
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@dldc/ts-api": "^5.0.0"
+    "@dldc/ts-api": "^5.1.0"
   }
 }
