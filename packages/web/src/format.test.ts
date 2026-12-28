@@ -12,6 +12,8 @@ import {
   formatRunClockTime,
   formatRunDayLabel,
   formatRunDuration,
+  formatRunExactTimestamp,
+  formatRunRelativeTime,
   formatRunTimestamp,
   matchesQuery,
   runDayKey,
@@ -290,5 +292,36 @@ describe("format helpers", () => {
     expect(formatRunDuration(today, new Date(2026, 2, 10, 10, 1, 0).toISOString())).toBe("1h 1m");
     expect(formatRunDuration(today, new Date(2026, 2, 9, 12, 0).toISOString())).toBeNull();
     expect(formatRunDuration(today, "not-a-date")).toBeNull();
+  });
+
+  it("formats relative run times and exact timestamps with a time zone", () => {
+    const now = new Date("2026-03-10T15:30:00.000Z");
+    const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString();
+
+    expect(formatRunRelativeTime(null, now)).toBe("—");
+    expect(formatRunRelativeTime("not-a-date", now)).toBe("not-a-date");
+    expect(formatRunRelativeTime(at(-30_000), now)).toBe("just now");
+    expect(formatRunRelativeTime(at(-60_000), now)).toBe("1 minute ago");
+    expect(formatRunRelativeTime(at(-5 * 60_000), now)).toBe("5 minutes ago");
+    expect(formatRunRelativeTime(at(-2 * 3_600_000), now)).toBe("2 hours ago");
+    expect(formatRunRelativeTime(at(-3 * 86_400_000), now)).toBe("3 days ago");
+    expect(formatRunRelativeTime(at(-45 * 86_400_000), now)).toBe("1 month ago");
+    expect(formatRunRelativeTime(at(-400 * 86_400_000), now)).toBe("1 year ago");
+    expect(formatRunRelativeTime(at(10_000), now)).toBe("in less than a minute");
+    expect(formatRunRelativeTime(at(5 * 60_000), now)).toBe("in 5 minutes");
+    expect(formatRunRelativeTime(at(2 * 3_600_000), now)).toBe("in 2 hours");
+
+    const value = "2026-01-02T03:04:05.000Z";
+    const exact = formatRunExactTimestamp(value);
+    expect(exact).toBe(
+      new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "long",
+      }).format(new Date(value)),
+    );
+    expect(exact).toContain("2026");
+    expect(exact).not.toMatch(/Invalid/);
+    expect(formatRunExactTimestamp(null)).toBe("—");
+    expect(formatRunExactTimestamp("not-a-date")).toBe("not-a-date");
   });
 });

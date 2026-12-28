@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as stylex from "@stylexjs/stylex";
 import type { PublicDeployRunSummary } from "@dldc/deployer-api";
 import {
@@ -28,9 +28,10 @@ import { LiveFeedback } from "../components/Feedback.tsx";
 import {
   deployRunKindLabel,
   deployRunStatusLabel,
-  formatRunClockTime,
   formatRunDayLabel,
   formatRunDuration,
+  formatRunExactTimestamp,
+  formatRunRelativeTime,
   formatRunTimestamp,
   pluralize,
   runDayKey,
@@ -41,6 +42,20 @@ import { DESKTOP_MEDIA_QUERY, useMediaQuery } from "../useMediaQuery.ts";
 import { styles } from "../ui.ts";
 
 const POLL_INTERVAL_MS = 2_000;
+const RELATIVE_TIME_REFRESH_MS = 30_000;
+
+function useRelativeTimeNow(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setNow(new Date());
+    }, RELATIVE_TIME_REFRESH_MS);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, []);
+  return now;
+}
 
 interface RunDayGroup {
   key: string;
@@ -104,6 +119,7 @@ function LivePill() {
 export function DeploysPage({ runId: routeRunId }: { runId?: string } = {}) {
   const queryClient = useQueryClient();
   const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
+  const now = useRelativeTimeNow();
   const [isClearScheduleOpen, setIsClearScheduleOpen] = useState(false);
   const [clearScheduleError, setClearScheduleError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -160,7 +176,7 @@ export function DeploysPage({ runId: routeRunId }: { runId?: string } = {}) {
   }
 
   function renderRunListPanel() {
-    const groups = groupRunsByDay(runs, new Date());
+    const groups = groupRunsByDay(runs, now);
     return (
       <section
         aria-labelledby="deploy-runs-title"
@@ -192,6 +208,7 @@ export function DeploysPage({ runId: routeRunId }: { runId?: string } = {}) {
                     const isSelected = run.runId === selectedRunId;
                     const isRunning = run.status === "running";
                     const duration = formatRunDuration(run.startedAt, run.finishedAt);
+                    const exactTimestamp = formatRunExactTimestamp(run.startedAt);
                     return (
                       <li key={run.runId}>
                         <Link
@@ -216,8 +233,11 @@ export function DeploysPage({ runId: routeRunId }: { runId?: string } = {}) {
                               </code>
                             </span>
                             <span {...stylex.props(styles.runRowSub)}>
-                              <time dateTime={run.startedAt}>
-                                {formatRunClockTime(run.startedAt)}
+                              <time dateTime={run.startedAt} title={exactTimestamp}>
+                                {formatRunRelativeTime(run.startedAt, now)}
+                                <span {...stylex.props(styles.srOnly)}>
+                                  {` (${exactTimestamp})`}
+                                </span>
                               </time>
                               {duration !== null ? (
                                 <span>· {duration}</span>

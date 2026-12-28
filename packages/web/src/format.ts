@@ -87,6 +87,58 @@ export function formatRunClockTime(value: string | null): string {
   return new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(date);
 }
 
+/** Exact local timestamp including the time zone, suitable for hover/focus details. */
+export function formatRunExactTimestamp(value: string | null): string {
+  if (value === null) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "long",
+  }).format(date);
+}
+
+/** Human-readable relative time for a run timestamp. */
+export function formatRunRelativeTime(value: string | null, now: Date = new Date()): string {
+  if (value === null) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+
+  const deltaMs = date.getTime() - now.getTime();
+  const isFuture = deltaMs > 0;
+  const totalSeconds = Math.floor(Math.abs(deltaMs) / 1_000);
+  if (totalSeconds < 60) {
+    return isFuture ? "in less than a minute" : "just now";
+  }
+
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    const text = pluralize(totalMinutes, "minute");
+    return isFuture ? `in ${text}` : `${text} ago`;
+  }
+
+  const totalHours = Math.floor(totalMinutes / 60);
+  if (totalHours < 24) {
+    const text = pluralize(totalHours, "hour");
+    return isFuture ? `in ${text}` : `${text} ago`;
+  }
+
+  const totalDays = Math.floor(totalHours / 24);
+  if (totalDays < 30) {
+    const text = pluralize(totalDays, "day");
+    return isFuture ? `in ${text}` : `${text} ago`;
+  }
+  if (totalDays < 365) {
+    const months = Math.floor(totalDays / 30);
+    const text = pluralize(months, "month");
+    return isFuture ? `in ${text}` : `${text} ago`;
+  }
+
+  const years = Math.floor(totalDays / 365);
+  const text = pluralize(years, "year");
+  return isFuture ? `in ${text}` : `${text} ago`;
+}
+
 function localDayNumber(date: Date): number {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 }

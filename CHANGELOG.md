@@ -14,6 +14,15 @@ new dated `## [x.y.z] - YYYY-MM-DD` section above, newest first, and leave this
 empty Unreleased section in place for future work.
 -->
 
+## [0.17.1] - 2026-12-28
+
+### Changed
+
+- The web UI deploy run list now displays relative start times (for example
+  "just now", "5 minutes ago", or "3 days ago") instead of clock time. Hovering
+  a timestamp shows the exact local date and time including the time zone, and
+  the exact timestamp is also available to assistive technology.
+
 ## [0.17.0] - 2026-12-27
 
 ### Changed
