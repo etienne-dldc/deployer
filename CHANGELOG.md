@@ -14,6 +14,8 @@ new dated `## [x.y.z] - YYYY-MM-DD` section above, newest first, and leave this
 empty Unreleased section in place for future work.
 -->
 
+## [0.18.0] - 2026-12-30
+
 ### Added
 
 - `ctx.storage.usage()` now returns `controllerDataBytes`, and the SDK's
