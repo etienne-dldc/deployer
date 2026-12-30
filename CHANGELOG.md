@@ -14,6 +14,14 @@ new dated `## [x.y.z] - YYYY-MM-DD` section above, newest first, and leave this
 empty Unreleased section in place for future work.
 -->
 
+## [0.17.2] - 2026-12-30
+
+### Fixed
+
+- Services declaring a healthcheck are no longer reported as updated and
+  redeployed on every deploy. The controller now writes and reads Docker
+  Swarm's canonical `Healthcheck` field name when converting service specs.
+
 ## [0.17.1] - 2026-12-28
 
 ### Changed

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type Docker from "dockerode";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServiceConfig } from "@dldc/deployer-sdk";
+import { equal } from "../internal/equal.ts";
 import { ServiceFileStore, serviceFileHostName } from "./files.ts";
 import { fromSwarm, toSwarm } from "./spec.ts";
 
@@ -103,7 +104,7 @@ describe("toSwarm", () => {
               ReadOnly: true,
             },
           ],
-          HealthCheck: {
+          Healthcheck: {
             Test: ["CMD", "curl", "-f", "http://localhost"],
             Interval: 10_000_000_000,
             Timeout: 2_000_000_000,
@@ -146,6 +147,31 @@ describe("toSwarm", () => {
     });
   });
 
+  it("emits Docker's canonical Healthcheck field for healthchecks", () => {
+    const spec = toSwarm({
+      image: "o11ylite",
+      replicas: 1,
+      healthcheck: {
+        test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+        intervalMs: 10_000,
+        timeoutMs: 2_000,
+        retries: 3,
+        startPeriodMs: 5_000,
+      },
+    });
+    const taskSpec = spec.TaskTemplate;
+    const containerSpec =
+      taskSpec && "ContainerSpec" in taskSpec ? taskSpec.ContainerSpec : undefined;
+    expect(containerSpec).toHaveProperty("Healthcheck", {
+      Test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+      Interval: 10_000_000_000,
+      Timeout: 2_000_000_000,
+      Retries: 3,
+      StartPeriod: 5_000_000_000,
+    });
+    expect(containerSpec).not.toHaveProperty("HealthCheck");
+  });
+
   it("fills required update defaults when omitted", () => {
     const spec = toSwarm({
       image: "nginx",
@@ -168,7 +194,7 @@ describe("toSwarm", () => {
       }),
     ).toEqual({
       TaskTemplate: {
-        ContainerSpec: { Image: "nginx", HealthCheck: { Test: ["NONE"] } },
+        ContainerSpec: { Image: "nginx", Healthcheck: { Test: ["NONE"] } },
         Networks: [{ Target: "apps" }],
         LogDriver: {
           Name: "json-file",
@@ -403,12 +429,140 @@ describe("fromSwarm", () => {
     });
   });
 
+  it("reads Docker's canonical Healthcheck field with full and partial fields", () => {
+    const withStartPeriod = {
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "o11ylite",
+          Healthcheck: {
+            Test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+            Interval: 10_000_000_000,
+            Timeout: 2_000_000_000,
+            Retries: 3,
+            StartPeriod: 5_000_000_000,
+          },
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    expect(fromSwarm(withStartPeriod)).toEqual({
+      image: "o11ylite",
+      replicas: 1,
+      healthcheck: {
+        test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+        intervalMs: 10_000,
+        timeoutMs: 2_000,
+        retries: 3,
+        startPeriodMs: 5_000,
+      },
+    });
+
+    const withoutStartPeriod = {
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "dozzle",
+          Healthcheck: {
+            Test: ["CMD", "/dozzle", "healthcheck"],
+            Interval: 30_000_000_000,
+            Timeout: 5_000_000_000,
+            Retries: 3,
+          },
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    expect(fromSwarm(withoutStartPeriod)).toEqual({
+      image: "dozzle",
+      replicas: 1,
+      healthcheck: {
+        test: ["CMD", "/dozzle", "healthcheck"],
+        intervalMs: 30_000,
+        timeoutMs: 5_000,
+        retries: 3,
+      },
+    });
+  });
+
+  it("accepts legacy HealthCheck as a fallback", () => {
+    expect(
+      fromSwarm({
+        TaskTemplate: {
+          ContainerSpec: {
+            Image: "nginx",
+            HealthCheck: { Test: ["CMD", "true"], Interval: 5_000_000_000 },
+          },
+        },
+        Mode: { Replicated: { Replicas: 1 } },
+      }),
+    ).toEqual({
+      image: "nginx",
+      replicas: 1,
+      healthcheck: { test: ["CMD", "true"], intervalMs: 5_000 },
+    });
+  });
+
+  it("compares equal when live specs use Docker's Healthcheck field", () => {
+    const o11ylite: ServiceConfig = {
+      image: "ghcr.io/etienne-dldc/o11ylite:latest",
+      replicas: 1,
+      healthcheck: {
+        test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+        intervalMs: 10_000,
+        timeoutMs: 2_000,
+        retries: 3,
+        startPeriodMs: 5_000,
+      },
+    };
+    const o11yliteLive = {
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "ghcr.io/etienne-dldc/o11ylite:latest",
+          Healthcheck: {
+            Test: ["CMD", "wget", "-qO-", "http://localhost/health"],
+            Interval: 10_000_000_000,
+            Timeout: 2_000_000_000,
+            Retries: 3,
+            StartPeriod: 5_000_000_000,
+          },
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    expect(equal(o11ylite, fromSwarm(o11yliteLive))).toBe(true);
+
+    const dozzle: ServiceConfig = {
+      image: "amir20/dozzle:latest",
+      replicas: 1,
+      healthcheck: {
+        test: ["CMD", "/dozzle", "healthcheck"],
+        intervalMs: 30_000,
+        timeoutMs: 5_000,
+        retries: 3,
+      },
+    };
+    const dozzleLive = {
+      TaskTemplate: {
+        ContainerSpec: {
+          Image: "amir20/dozzle:latest",
+          Healthcheck: {
+            Test: ["CMD", "/dozzle", "healthcheck"],
+            Interval: 30_000_000_000,
+            Timeout: 5_000_000_000,
+            Retries: 3,
+          },
+        },
+      },
+      Mode: { Replicated: { Replicas: 1 } },
+    };
+    expect(equal(dozzle, fromSwarm(dozzleLive))).toBe(true);
+  });
+
   it("absorbs Docker default policies and zero optional values", () => {
     const live = {
       TaskTemplate: {
         ContainerSpec: {
           Image: "nginx",
-          HealthCheck: {
+          Healthcheck: {
             Test: ["CMD", "true"],
             Interval: 5_000_000_000,
             Timeout: 0,

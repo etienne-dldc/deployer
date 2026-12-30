@@ -46,6 +46,24 @@ import {
  */
 export const RESERVED_LABEL_PREFIX = "com.deployer.";
 
+/**
+ * Docker's Swarm API spells the ContainerSpec healthcheck field `Healthcheck`
+ * (lowercase `c`), both on writes and in inspect responses. Docker accepts
+ * `HealthCheck` because Go's JSON decoder is case-insensitive, but inspect
+ * always returns `Healthcheck`, so using the wrong case makes live specs look
+ * different from desired specs on every deploy. `@types/dockerode` currently
+ * declares `ContainerSpec.HealthCheck`, so model the canonical field here.
+ */
+type SwarmContainerSpec = ContainerSpec & {
+  Healthcheck?: HealthConfig;
+};
+
+/** Read Docker's canonical `Healthcheck`, falling back to legacy `HealthCheck`. */
+function readSwarmHealthcheck(containerSpec: ContainerSpec): HealthConfig | undefined {
+  const swarmContainerSpec = containerSpec as SwarmContainerSpec;
+  return swarmContainerSpec.Healthcheck ?? swarmContainerSpec.HealthCheck;
+}
+
 export interface SwarmSpecOptions {
   /** Root data directory; used with `serviceName` to locate stored files. */
   rootDir?: string;
@@ -89,7 +107,7 @@ export function toSwarm(config: ServiceConfig, options: SwarmSpecOptions = {}): 
     }
   }
 
-  const containerSpec: ContainerSpec = { Image: config.image };
+  const containerSpec: SwarmContainerSpec = { Image: config.image };
 
   if (config.command !== undefined && config.command.length > 0) {
     containerSpec.Args = [...config.command];
@@ -106,7 +124,7 @@ export function toSwarm(config: ServiceConfig, options: SwarmSpecOptions = {}): 
   }
 
   if (config.healthcheck !== undefined) {
-    containerSpec.HealthCheck = toHealthConfig(config.healthcheck);
+    containerSpec.Healthcheck = toHealthConfig(config.healthcheck);
   }
   if (config.stopGracePeriodMs !== undefined) {
     containerSpec.StopGracePeriod = msToNs(config.stopGracePeriodMs);
@@ -215,8 +233,9 @@ export function fromSwarm(spec: ServiceSpec, options: SwarmSpecOptions = {}): Se
     config.mounts = mounts.map(fromMountSettings);
   }
 
-  if (containerSpec.HealthCheck !== undefined) {
-    const healthcheck = fromHealthConfig(containerSpec.HealthCheck);
+  const healthConfig = readSwarmHealthcheck(containerSpec);
+  if (healthConfig !== undefined) {
+    const healthcheck = fromHealthConfig(healthConfig);
     if (healthcheck !== undefined) config.healthcheck = healthcheck;
   }
 
