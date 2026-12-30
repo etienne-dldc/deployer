@@ -198,8 +198,9 @@ export function createStorageService(
   return {
     async usage(rawRequest = {}) {
       const request = validateUsageRequest(rawRequest);
-      const [disk, pathUsage, volumeUsage] = await Promise.all([
+      const [disk, controllerDataBytes, pathUsage, volumeUsage] = await Promise.all([
         readDiskUsage(options.rootDir),
+        readDirectoryBytes(options.rootDir),
         request.paths.length === 0
           ? Promise.resolve<StoragePathUsage[]>([])
           : helper.usage(request.paths),
@@ -209,6 +210,7 @@ export function createStorageService(
       ]);
       return {
         disk,
+        controllerDataBytes,
         paths: pathUsage,
         volumes: volumeUsage,
       };

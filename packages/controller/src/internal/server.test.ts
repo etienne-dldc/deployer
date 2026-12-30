@@ -116,6 +116,7 @@ class FakeStorage implements StorageApi {
   readonly inspectCalls: string[] = [];
   usageResult: StorageUsage = {
     disk: { totalBytes: 1000, usedBytes: 400, freeBytes: 600 },
+    controllerDataBytes: 321,
     paths: [],
     volumes: [],
   };
@@ -553,9 +554,9 @@ describe("internal socket", () => {
 
   it("measures storage and prunes paths through the graph", async () => {
     const request = { paths: ["/src/data/app"], volumes: ["pgdata"] };
-    await expect(executeQuery(q.Graph.storage.usage(request), options)).resolves.toEqual(
-      storage.usageResult,
-    );
+    const usage = await executeQuery(q.Graph.storage.usage(request), options);
+    expect(usage).toEqual(storage.usageResult);
+    expect(usage.controllerDataBytes).toBe(321);
     expect(storage.usageCalls).toEqual([request]);
 
     const pruneOptions = { path: "/src/data/app", keepNewest: 2, dryRun: true };

@@ -310,6 +310,8 @@ export interface StorageUsageRequest {
 
 export interface StorageUsage {
   disk: StorageDiskUsage;
+  /** Recursive apparent bytes under the controller data directory, without following symlinks. */
+  controllerDataBytes: number;
   paths: StoragePathUsage[];
   volumes: StorageVolumeUsage[];
 }

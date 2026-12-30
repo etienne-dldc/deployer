@@ -82,6 +82,7 @@ describe("createHarness", () => {
         if (path.join(".") === "Graph.storage.usage") {
           return {
             disk: { totalBytes: 100, usedBytes: 40, freeBytes: 60 },
+            controllerDataBytes: 77,
             paths: [],
             volumes: [],
           } as never;
@@ -182,6 +183,7 @@ describe("createHarness", () => {
 
     await expect(harness.context.storage.usage()).resolves.toEqual({
       disk: { totalBytes: 100, usedBytes: 40, freeBytes: 60 },
+      controllerDataBytes: 77,
       paths: [],
       volumes: [],
     });

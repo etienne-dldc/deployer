@@ -931,7 +931,7 @@ const usage = await ctx.storage.usage({
   paths: ["/src/data/uploads"], // optional, equal to or below an allowed root
   volumes: ["pgdata"], // optional Docker volume names
 });
-// { disk: { totalBytes, usedBytes, freeBytes }, paths: StoragePathUsage[], volumes: StorageVolumeUsage[] }
+// { disk: { totalBytes, usedBytes, freeBytes }, controllerDataBytes, paths: StoragePathUsage[], volumes: StorageVolumeUsage[] }
 
 const pruned = await ctx.storage.prunePaths({
   path: "/src/data/uploads/tmp", // strictly below a root; never the root itself

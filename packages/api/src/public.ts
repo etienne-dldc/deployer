@@ -211,6 +211,7 @@ export interface PublicStorageDefaults {
 
 export interface PublicStorageStatus {
   disk: PublicStorageDisk;
+  /** Recursive apparent bytes under the controller data directory, without following symlinks. */
   controllerDataBytes: number;
   volumeCount: number;
   unusedVolumeCount: number;

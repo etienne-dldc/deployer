@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { extractApi, parse } from "@dldc/ts-api/server";
 import { describe, expect, it } from "vitest";
-import type { Graph } from "./graph.ts";
+import type { Graph, StorageUsage } from "./graph.ts";
 
 // Moved with graph.ts from packages/sdk: keeps the internal schema contract
 // covered alongside the public schema test.
@@ -72,5 +72,16 @@ describe("Graph", () => {
     expect(api.types.map((type) => type.name)).toContain("StorageUsage");
     expect(api.types.map((type) => type.name)).toContain("StoragePruneResult");
     expect(api.types.map((type) => type.name)).toContain("StorageVolumeInspection");
+  });
+
+  it("types controllerDataBytes on StorageUsage", () => {
+    const usage: StorageUsage = {
+      disk: { totalBytes: 100, usedBytes: 40, freeBytes: 60 },
+      controllerDataBytes: 123,
+      paths: [],
+      volumes: [],
+    };
+
+    expect(usage.controllerDataBytes).toBe(123);
   });
 });

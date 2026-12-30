@@ -181,6 +181,24 @@ describe("StorageService usage", () => {
     expect(usage.paths).toEqual([]);
     expect(usage.volumes).toEqual([]);
     expect(usage.disk.totalBytes).toBeGreaterThan(0);
+    expect(Number.isFinite(usage.controllerDataBytes)).toBe(true);
+  });
+
+  it("returns controllerDataBytes measured under the controller data root", async () => {
+    const root = await tempDirectory();
+    const outside = await tempDirectory();
+    await mkdir(join(root, "runs", "r1"), { recursive: true });
+    await writeFile(join(root, "runs", "r1", "logs.txt"), "1234567");
+    await writeFile(join(root, "state.json"), "12345");
+    await writeFile(join(outside, "huge.bin"), Buffer.alloc(10_000));
+    await symlink(outside, join(root, "linked-outside"));
+    const { service, helper, volumes } = serviceFor(root);
+
+    const usage = await service.usage();
+    expect(Number.isFinite(usage.controllerDataBytes)).toBe(true);
+    expect(usage.controllerDataBytes).toBe(12 + Buffer.byteLength(outside));
+    expect(helper.usageCalls).toEqual([]);
+    expect(volumes.usageCalls).toEqual([]);
   });
 
   it("rejects bad paths and volume names before any Docker/helper call", async () => {
